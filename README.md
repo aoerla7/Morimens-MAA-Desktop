@@ -2,7 +2,7 @@
 
 Windows 桌面工具，支持 Steam 和 MuMu 模拟器。小助手通过画面识别辅助选关、开启游戏内置 AUTO 和重复挑战。项目由玩家独立维护，与游戏官方无隶属关系。
 
-[下载正式版](https://github.com/aoerla7/Morimens-MAA-Desktop/releases/latest) · [更新记录](CHANGELOG.md) · [使用须知](DISCLAIMER.md) · [第三方组件](THIRD_PARTY.md)
+[下载正式版](https://github.com/aoerla7/Morimens-MAA-Desktop/releases/latest) · [提交反馈](https://github.com/aoerla7/Morimens-MAA-Desktop/issues/new/choose) · [更新记录](CHANGELOG.md) · [使用须知](DISCLAIMER.md) · [第三方组件](THIRD_PARTY.md)
 
 ## 第一次使用
 
@@ -28,3 +28,15 @@ Windows 桌面工具，支持 Steam 和 MuMu 模拟器。小助手通过画面�
 ~~~
 
 构建使用 .venv 中的 PyInstaller 和 MorimensFarm.spec。将生成的 EXE 与 activities、models 放在一起。自有源码采用 [MIT](LICENSE)。游戏素材、Tk 图标、OCR 模型和依赖各自保留原有权利。资源签名私钥和实机回放样本不随源码分发。
+
+## 问题反馈与功能建议
+
+遇到问题时，可以先[查看已有反馈](https://github.com/aoerla7/Morimens-MAA-Desktop/issues)，也可以[报告问题或提出建议](https://github.com/aoerla7/Morimens-MAA-Desktop/issues/new/choose)。请写明使用的平台、分辨率和出错前的操作，方便复现。
+
+反馈区对所有人可见。请遮挡截图和日志中的账号、昵称及本机路径。涉及隐私或素材授权的事项，请通过下方邮箱联系。
+
+## 项目声明
+
+本项目由玩家独立开发和维护，免费提供，与《忘却前夜》官方无隶属或合作关系。自动化操作可能违反游戏规则，也可能导致账号受限或意外消耗游戏资源。请在使用前阅读[完整项目声明与使用须知](DISCLAIMER.md)，自行评估风险。
+
+联系邮箱　[2913375920@qq.com](mailto:2913375920@qq.com)
