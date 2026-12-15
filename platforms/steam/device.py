@@ -1,11 +1,38 @@
 import ctypes
-import psutil
-import time
+import os
+import re
+import subprocess
+import winreg
 from contextlib import contextmanager
-from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop
 from ctypes import wintypes as wt
 from pathlib import Path
+import psutil
+import time
+
+from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop
 from paths import prepare_maa
+
+
+CLIENT_STEAM = "steam"
+CLIENT_TW = "tw"
+CLIENT_NAMES = {CLIENT_STEAM: "Steam 版", CLIENT_TW: "台服版"}
+STEAM_APPID = "3052450"
+TW_MARKERS = ("忘卻前夜.url", "uninst.exe", "ejoysdk_pc_ad.ini")
+SHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+SHORTCUT_SCRIPT = r"""
+$ErrorActionPreference='Stop'
+$env:PSModulePath="$PSHOME\Modules"
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$ws=New-Object -ComObject WScript.Shell
+foreach($dir in 'Programs','CommonPrograms','DesktopDirectory','CommonDesktopDirectory'){
+    $root=[Environment]::GetFolderPath($dir)
+    if(!$root){continue}
+    foreach($link in Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue){
+        $p=$ws.CreateShortcut($link.FullName).TargetPath
+        if($p -like '*\Morimens.exe' -and (Test-Path -LiteralPath $p -PathType Leaf)){[Console]::WriteLine($p)}
+    }
+}
+"""
 
 
 user = ctypes.windll.user32
@@ -110,6 +137,192 @@ def pid_of(hwnd):
     return pid.value
 
 
+def is_steam_install(exe):
+    exe = Path(exe)
+    return (exe.name.lower() == "morimens.exe"
+            and (exe.parent.parent.parent / f"appmanifest_{STEAM_APPID}.acf").is_file())
+
+
+def is_tw_install(exe):
+    exe = Path(exe)
+    return (exe.name.lower() == "morimens.exe" and not is_steam_install(exe)
+            and any((exe.parent / marker).is_file() for marker in TW_MARKERS))
+
+
+def client_kind(exe):
+    if is_steam_install(exe):
+        return CLIENT_STEAM
+    if is_tw_install(exe):
+        return CLIENT_TW
+    return None
+
+
+def _steam_roots():
+    roots = []
+    settings = (
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+    )
+    for hive, path, value in settings:
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                text = winreg.QueryValueEx(key, value)[0]
+        except OSError:
+            continue
+        if text:
+            root = Path(text)
+            if root not in roots:
+                roots.append(root)
+    return roots
+
+
+def steam_libraries():
+    libraries = []
+    pattern = re.compile(r'"path"\s+"([^"]+)"', re.I)
+    for steam in _steam_roots():
+        for vdf in (steam / "steamapps/libraryfolders.vdf", steam / "config/libraryfolders.vdf"):
+            try:
+                text = vdf.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for raw in pattern.findall(text):
+                library = Path(raw.replace("\\\\", "\\"))
+                if library not in libraries:
+                    libraries.append(library)
+        if steam not in libraries:
+            libraries.append(steam)
+    return libraries
+
+
+def find_steam_client():
+    for library in steam_libraries():
+        apps = library / "steamapps"
+        try:
+            text = (apps / f"appmanifest_{STEAM_APPID}.acf").read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        match = re.search(r'"installdir"\s+"([^"]+)"', text, re.I)
+        exe = apps / "common" / (match.group(1) if match else "Morimens") / "Morimens.exe"
+        if is_steam_install(exe):
+            return exe
+    return None
+
+
+def _tw_registry_paths(name="", publisher="", icon="", location="", uninstall=""):
+    text = f"{name} {publisher}".lower()
+    if not any(word in text for word in ("忘卻前夜", "忘却前夜", "morimens", "sialia")):
+        return []
+    result = []
+    values = [icon, location]
+    if uninstall:
+        raw = uninstall.split("\0")[0].split('"')[1:2] or uninstall.split()[0:1]
+        if raw:
+            values.append(str(Path(raw[0].strip('"')).parent / "Morimens.exe"))
+    for raw in values:
+        if not raw:
+            continue
+        path = raw.split("\0")[0].split(",")[0].strip().strip('"')
+        candidate = Path(path)
+        if candidate.is_dir():
+            candidate = candidate / "Morimens.exe"
+        elif candidate.name.lower() != "morimens.exe":
+            continue
+        result.append(candidate)
+    return result
+
+
+def _registry_tw_candidates():
+    found = []
+    key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+            try:
+                root = winreg.OpenKey(hive, key_path, 0, winreg.KEY_READ | view)
+            except OSError:
+                continue
+            with root:
+                index = 0
+                while True:
+                    try:
+                        name = winreg.EnumKey(root, index)
+                    except OSError:
+                        break
+                    index += 1
+                    try:
+                        with winreg.OpenKey(root, name, 0, winreg.KEY_READ | view) as key:
+                            def read(field):
+                                try:
+                                    return str(winreg.QueryValueEx(key, field)[0])
+                                except OSError:
+                                    return ""
+                            paths = _tw_registry_paths(read("DisplayName"), read("Publisher"),
+                                                       read("DisplayIcon"), read("InstallLocation"),
+                                                       read("UninstallString"))
+                    except OSError:
+                        continue
+                    for path in paths:
+                        if (path.is_absolute() and path.is_file() and is_tw_install(path)
+                                and path not in found):
+                            found.append(path)
+    return found
+
+
+def _shortcut_tw_candidates():
+    try:
+        result = subprocess.run([str(SHELL), "-NoProfile", "-NonInteractive", "-Command", SHORTCUT_SCRIPT],
+                                capture_output=True, timeout=15,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode:
+        return []
+    found = []
+    for line in result.stdout.decode("utf-8-sig", errors="ignore").splitlines():
+        path = Path(line.strip())
+        if (path.is_absolute() and path.is_file() and is_tw_install(path)
+                and path not in found):
+            found.append(path)
+    return found
+
+
+def find_tw_client():
+    candidates = _registry_tw_candidates()
+    if not candidates:
+        candidates = _shortcut_tw_candidates()
+    return candidates[0] if candidates else None
+
+
+def installed_clients():
+    clients = {}
+    steam = find_steam_client()
+    if steam:
+        clients[CLIENT_STEAM] = steam
+    tw = find_tw_client()
+    if tw:
+        clients[CLIENT_TW] = tw
+    return clients
+
+
+def choose_client(installed, preferred=None):
+    """优先上次用过的版本，否则默认 Steam 版，再退到台服版。"""
+    if preferred in installed and installed[preferred]:
+        return preferred, installed[preferred]
+    for flavor in (CLIENT_STEAM, CLIENT_TW):
+        if installed.get(flavor):
+            return flavor, installed[flavor]
+    return None, None
+
+
+def select_client(preferred=None, forced=None):
+    """自动按偏好选择；指定 forced 时只返回该版本（未安装返回 None）。"""
+    installed = installed_clients()
+    if forced in CLIENT_NAMES:
+        exe = installed.get(forced)
+        return (forced, exe) if exe else (None, None)
+    return choose_client(installed, preferred)
+
+
 def game_window():
     found = []
     for hwnd in windows():
@@ -118,12 +331,12 @@ def game_window():
         try:
             proc = psutil.Process(pid_of(hwnd))
             exe = Path(proc.exe())
-            if exe.name.lower() == "morimens.exe" and (exe.parent.parent.parent / "appmanifest_3052450.acf").is_file():
-                found.append((hwnd, proc, exe))
         except psutil.Error:
             continue
+        if client_kind(exe):
+            found.append((hwnd, proc, exe))
     if len(found) > 1:
-        raise FarmStop("存在多个 Steam 游戏窗口，无法确定控制目标。")
+        raise FarmStop("存在多个《忘却前夜》游戏窗口，无法确定控制目标。")
     return found[0] if found else None
 
 
@@ -183,7 +396,7 @@ class SteamDevice:
         if target != style:
             user.SetWindowLongW(h, -20, ctypes.c_int(target))
             if user.GetWindowLongW(h, -20) & BACKGROUND_FLAGS != target & BACKGROUND_FLAGS:
-                raise FarmStop("切换 Steam 后台窗口保护失败，请检查权限。")
+                raise FarmStop("切换后台窗口保护失败，请检查权限。")
         if not hidden:
             self.added_flags = 0
 
@@ -295,13 +508,13 @@ class SteamDevice:
     def window_rect(self):
         rect = wt.RECT()
         if not self.alive() or not user.GetWindowRect(self.hwnd, ctypes.byref(rect)):
-            raise FarmStop("无法读取 Steam 窗口位置。")
+            raise FarmStop("无法读取游戏窗口位置。")
         return bounds(rect)
 
     def client_size(self):
         r = wt.RECT()
         if not self.alive() or not user.GetClientRect(self.hwnd, ctypes.byref(r)):
-            raise FarmStop("无法读取 Steam 游戏画面尺寸。")
+            raise FarmStop("无法读取游戏画面尺寸。")
         return r.right, r.bottom
 
     def prepare_window(self):
@@ -371,7 +584,7 @@ class SteamDevice:
             raise FarmStop("已停止窗口调整。")
         style = user.GetWindowLongW(h, -16)
         if not style:
-            raise FarmStop("无法确认 Steam 游戏窗口样式，停止调整。")
+            raise FarmStop("无法确认游戏窗口样式，停止调整。")
         if not style & WS_CAPTION:
             raise FarmStop("等待切换窗口模式超时，请在游戏设置中选择窗口模式后再启动。")
         raise FarmStop(f"未能稳定在 1280×720 或 1920×1080 窗口，当前为 {self.client_size()}。")
@@ -412,7 +625,7 @@ class SteamDevice:
         while not stopped():
             if not self.can_click():
                 if not self.alive():
-                    raise FarmStop("等待鼠标时 Steam 游戏进程已退出。")
+                    raise FarmStop("等待鼠标时游戏进程已退出。")
                 # 交给下一次截图等待最小化，旧的鼠标采样不能再用于点击。
                 return True
             now = time.monotonic()
@@ -436,7 +649,7 @@ class SteamDevice:
     def bind(self, target):
         hwnd, proc, exe = target
         if self.exe and self.exe != exe:
-            raise FarmStop("Steam 游戏安装位置变化，停止重新连接。")
+            raise FarmStop("客户端安装位置变化，停止重新连接。")
         self.close()
         self.added_flags = 0
         self.hwnd, self.proc, self.exe = hwnd, proc, exe
@@ -444,7 +657,7 @@ class SteamDevice:
         self.geometry = self.idle_cursor = None
         self.origin = self.screen_origin = self.dpi = None
         if not self.alive():
-            raise FarmStop("Steam 窗口已退出。")
+            raise FarmStop("游戏窗口已退出。")
         self.clear_residue()
         # 已最小化时先让 PrintWindow 接管，避免为校正尺寸把游戏弹出来。
         self.prepare_window()
@@ -455,7 +668,7 @@ class SteamDevice:
         controller, capture, message = maa_backend()
         ctrl = controller(hwnd, capture, message, message)
         if not ctrl.post_connection().wait().succeeded or not ctrl.set_screenshot_use_raw_size(True):
-            raise FarmStop("MaaFramework 无法连接 Steam 客户区。")
+            raise FarmStop("MaaFramework 无法连接游戏客户区。")
         self.controller = ctrl
         if minimized or user.IsIconic(hwnd):
             self.capture_job()
@@ -463,7 +676,7 @@ class SteamDevice:
                 raise FarmStop("无法接管最小化窗口，请打开游戏后再开始。")
             self.prepare_window()
         self.remember_window()
-        self.log(f"MaaFramework 已连接 Steam · PID {proc.pid} · PrintWindow / PostMessageWithWindowPos")
+        self.log(f"MaaFramework 已连接客户端 · PID {proc.pid} · PrintWindow / PostMessageWithWindowPos")
 
     def alive(self):
         return (self.proc is not None and self.proc.is_running() and user.IsWindow(self.hwnd)
@@ -471,7 +684,7 @@ class SteamDevice:
 
     def check_window(self):
         if not self.alive():
-            raise FarmStop("Steam 游戏窗口已退出或发生变化。")
+            raise FarmStop("游戏窗口已退出或发生变化。")
         if user.IsZoomed(self.hwnd) or not user.GetWindowLongW(self.hwnd, -16) & WS_CAPTION:
             raise FarmStop("运行中窗口模式已改变，请重新开始。")
         return self.client_size()
@@ -491,7 +704,7 @@ class SteamDevice:
         previous = since = None
         while user.IsIconic(self.hwnd):
             if self.stopped() or not self.alive():
-                raise FarmStop("已停止等待 Steam 窗口。")
+                raise FarmStop("已停止等待游戏窗口。")
             now = time.monotonic()
             foreground = user.GetForegroundWindow()
             if not foreground or foreground == self.hwnd or foreground != previous:
@@ -525,7 +738,7 @@ class SteamDevice:
         # 先请求截图，让 PrintWindow 自己处理最小化与恢复。
         for _ in range(6):
             if self.stopped() or not self.alive():
-                raise FarmStop("Steam 截图已停止或窗口退出。")
+                raise FarmStop("客户端截图已停止或窗口退出。")
             job = self.capture_job()
             frame = job.get() if job.succeeded else None
             if not user.IsIconic(self.hwnd) and self.accept_frame(frame):
@@ -538,7 +751,7 @@ class SteamDevice:
             return False
         if (not self.hidden or not self.can_click() or self.check_window() != self.size
                 or self.window_rect() != self.geometry):
-            raise ActionInterrupted("Steam 窗口位置或大小变化，重新识别。")
+            raise ActionInterrupted("游戏窗口位置或大小变化，重新识别。")
         if self.idle_cursor is None or cursor_sample() != self.idle_cursor:
             raise ActionInterrupted("复核期间鼠标移动，取消本次操作。")
         return not stopped()
@@ -590,13 +803,13 @@ class SteamDevice:
         if not self.input_ready(stopped):
             return False
         if not self.send_input((x, y), stopped, lambda: self.controller.post_click(x, y)):
-            raise FarmStop("Steam 后台点击未成功，没有改用桌面鼠标。")
+            raise FarmStop("后台点击未成功，没有改用桌面鼠标。")
         return True
 
     def swipe(self, start, end, stopped):
         if not self.input_ready(stopped) or not self.send_input(start, stopped,
                 lambda: self.controller.post_swipe(*start, *end, 450)):
-            raise FarmStop("Steam 滑动已停止或未成功。")
+            raise FarmStop("客户端滑动已停止或未成功。")
 
     def login_webview(self, x, y, stopped):
         # 游戏内嵌的账号页独立接收鼠标消息，只允许点击已选账号的登录按钮。

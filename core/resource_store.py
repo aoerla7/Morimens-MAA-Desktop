@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from core.resource_pack import check, digest, verify, unpack
@@ -81,14 +80,20 @@ class Store:
     def install(self, source, *, expected_version=None):
         self.root.mkdir(exist_ok=True)
         check(not self.root.is_junction() and not self.root.is_symlink(), "资源目录不能是链接")
-        with TemporaryDirectory(dir=self.root) as tmp:
-            stage = Path(tmp)
+        # 不用 tempfile.TemporaryDirectory：Python 3.12+ 在 Windows 上会给它设置
+        # 仅所有者/管理员可读的受保护 ACL，管理员安装后普通权限进程会读不到资源。
+        stage = self.root / (uuid4().hex + ".tmp")
+        stage.mkdir()
+        try:
             version = unpack(source, stage, self.base)
             check(expected_version is None or version == expected_version, "资源版本与公告不一致")
             check(not self.selected.current or version > self.selected.label, "请选择更新的资源版本")
             key = version + "_" + uuid4().hex
             target = self.root / key
             stage.rename(target)
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
         try:
             self.checked(key)
             self.switch(key, self.selected.current)

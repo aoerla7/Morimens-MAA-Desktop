@@ -43,6 +43,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    uac_admin=True,
+    uac_admin=False,  # 普通权限入口；首次确认一次后由管理员计划任务启动
     icon=['app_icon.ico'],
 )

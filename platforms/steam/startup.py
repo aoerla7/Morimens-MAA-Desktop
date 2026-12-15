@@ -16,7 +16,7 @@ SHOP_AREA = (1570, 800, 1870, 970)
 class SteamStartup(Navigation):
     def prepare_entry(self, start):
         if start in ("安卓桌面", "biubiu 加速页", "游戏登录页"):
-            raise FarmStop("Steam 尚未进入游戏主界面。")
+            raise FarmStop("客户端尚未进入游戏主界面。")
         return start
 
     def __init__(self, worker):
@@ -111,11 +111,11 @@ class SteamStartup(Navigation):
                 return self.device.tap(*self.frame_view.point(*point), self.stopped)
             except ActionInterrupted:
                 continue
-        raise FarmStop("Steam 导航已停止或鼠标持续忙碌，未执行操作。")
+        raise FarmStop("客户端导航已停止或鼠标持续忙碌，未执行操作。")
 
     def click(self, point, game=True):
         if not game or not self.guard or not self.send_checked(self.guard, point):
-            raise FarmStop("Steam 导航画面已变化或已停止。")
+            raise FarmStop("客户端导航画面已变化或已停止。")
         if self.state not in ("游戏登录页", "继续上一场战斗提示"):
             self.retry_navigation = self.guard, point
         self.log(f"状态={self.state}，连续确认后点击 {point}")
@@ -124,7 +124,7 @@ class SteamStartup(Navigation):
     def swipe(self, coordinates):
         if not self.guard or not self.send_checked(self.guard, swipe=coordinates):
             raise FarmStop("列表画面已变化或已停止。")
-        self.log(f"状态={self.state}，Steam 滑动 {coordinates}")
+        self.log(f"状态={self.state}，客户端滑动 {coordinates}")
         time.sleep(1)
 
     def game_in_foreground(self):
@@ -215,4 +215,4 @@ class SteamStartup(Navigation):
             attempts[phase] += 1
             last_action = self.active_time()
             previous = None
-        raise FarmStop("等待 Steam 登录或可识别画面超时，或收到停止指令。")
+        raise FarmStop("等待客户端登录或可识别画面超时，或收到停止指令。")

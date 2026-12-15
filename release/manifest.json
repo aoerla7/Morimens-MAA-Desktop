@@ -12,6 +12,7 @@
     "prebattle_notice",
     "steam_biubiu",
     "steam_farm",
+    "core.admin_launch",
     "core.online",
     "core.update_ui",
     "core.resource_pack",

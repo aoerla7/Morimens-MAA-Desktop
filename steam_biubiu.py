@@ -244,7 +244,7 @@ class Booster:
             user.ShowWindowAsync(h, 6)
             for _ in range(25):
                 if user.IsIconic(h) or not user.IsWindowVisible(h):
-                    self.worker.log("Steam 游戏已启动，biubiu 已最小化。")
+                    self.worker.log("游戏已启动，biubiu 已最小化。")
                     return
                 time.sleep(.1)
             self.worker.log("未能确认 biubiu 最小化，保留加速。")

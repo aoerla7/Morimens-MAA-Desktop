@@ -1,16 +1,20 @@
 import ctypes
 import os
+from pathlib import Path
+import subprocess
 import time
 from core.battle import BattleWorker
 from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop, UpdateNeeded
 from farm_core import RUNNING
-from platforms.steam.device import SteamDevice, SteamFrameUnavailable, game_window, maa_backend, user
+from platforms.steam.device import (CLIENT_NAMES, CLIENT_STEAM, CLIENT_TW, SteamDevice,
+                                    SteamFrameUnavailable, client_kind, find_tw_client,
+                                    game_window, maa_backend, select_client, user)
 from platforms.steam.startup import SteamStartup
 from steam_biubiu import Booster, find_biubiu
 
 
-STEAM_REGULAR = "常规活动（Steam后台）"
-STEAM_CUSTOM = "自定义活动（Steam后台）"
+STEAM_REGULAR = "常规活动（客户端后台）"
+STEAM_CUSTOM = "自定义活动（客户端后台）"
 
 STEAM_GAME = "steam://rungameid/3052450"
 
@@ -62,18 +66,23 @@ class SteamWorker(BattleWorker):
 
     def handle_error(self, error):
         if self.hard_stop and isinstance(error, FarmStop):
-            self.log("已按指令停止 Steam 操作。")
+            self.log("已按指令停止客户端操作。")
             return
         super().handle_error(error)
 
-    def __init__(self, total_runs, log_cb, status_cb, *, mode, activity=None, stage=1):
+    def __init__(self, total_runs, log_cb, status_cb, *, mode, activity=None, stage=1,
+                 client=None, client_mode="auto"):
         if mode not in (STEAM_REGULAR, STEAM_CUSTOM) or (mode == STEAM_CUSTOM and activity is None):
-            raise FarmStop("请先选择 Steam 模式和对应活动。")
+            raise FarmStop("请先选择客户端后台模式和对应活动。")
         super().__init__(total_runs, log_cb, status_cb,
                          mode=mode, custom=mode == STEAM_CUSTOM, source="steam",
                          activity=activity, stage=stage)
         self.viewing_seconds = self.mouse_seconds = 0.0
         self.mouse_since = None
+        self.client_mode = client_mode if client_mode in CLIENT_NAMES else "auto"
+        self.client = self.client_mode if self.client_mode in CLIENT_NAMES else (
+            client if client in CLIENT_NAMES else None)
+        self.client_exe = None
 
     def active_time(self):
         now = self.mouse_since if self.mouse_since is not None else time.monotonic()
@@ -85,9 +94,9 @@ class SteamWorker(BattleWorker):
         try:
             while not self.hard_stop:
                 if self.update_expired():
-                    raise FarmStop("Steam 更新等待已满 10 分钟。")
+                    raise FarmStop("客户端更新等待已满 10 分钟。")
                 if not self.device.alive():
-                    raise FarmStop("Steam 游戏进程已退出。")
+                    raise FarmStop("游戏进程已退出。")
                 if user.IsIconic(self.device.hwnd) or self.device.can_click():
                     frame = super()._shot()
                     if self.device.can_click():
@@ -121,30 +130,74 @@ class SteamWorker(BattleWorker):
         self.device = SteamDevice(self.log, lambda: self.hard_stop or self.update_expired())
         target = game_window()
         if target:
+            self._use_window(target, log=True)
             self.device.bind(target)
         else:
             self.start_game()
         self.startup = SteamStartup(self)
 
+    def _use_window(self, target, *, log=False):
+        exe = Path(target[2])
+        flavor = client_kind(exe) or self.client
+        if self.client_mode in CLIENT_NAMES and flavor in CLIENT_NAMES and flavor != self.client_mode:
+            raise FarmStop(
+                f"当前选择{CLIENT_NAMES[self.client_mode]}，但检测到{CLIENT_NAMES[flavor]}正在运行。"
+                f"请先关闭它，或把「客户端版本」切换为自动 / {CLIENT_NAMES[flavor]}。")
+        self.client, self.client_exe = flavor, exe
+        if log and flavor:
+            self.log(f"已识别客户端：{CLIENT_NAMES[flavor]}（{exe}）")
+
+    def _detect_client(self):
+        if (self.client and self.client_exe and Path(self.client_exe).is_file()
+                and client_kind(Path(self.client_exe)) == self.client):
+            return
+        forced = self.client_mode if self.client_mode in CLIENT_NAMES else None
+        flavor, exe = select_client(None if forced else self.client, forced)
+        if flavor is None:
+            if forced:
+                raise FarmStop(f"当前选择{CLIENT_NAMES[forced]}，但未找到本机安装的客户端，"
+                               "请切换客户端版本或检查客户端安装。")
+            raise FarmStop("未找到本机安装的《忘却前夜》客户端（Steam 版或台服版）。")
+        self.client, self.client_exe = flavor, exe
+        self.log(f"已识别客户端：{CLIENT_NAMES[flavor]}（{exe}）")
+
+    def launch_game(self):
+        if self.client == CLIENT_TW:
+            exe = Path(self.client_exe) if self.client_exe else find_tw_client()
+            if not exe or not exe.is_file():
+                raise FarmStop("未找到台服《忘却前夜》客户端，无法启动。")
+            self.client_exe = exe
+            self.log(f"直接启动台服《忘却前夜》：{exe}")
+            try:
+                subprocess.Popen([str(exe)], cwd=str(exe.parent))
+            except OSError as error:
+                raise FarmStop(f"无法启动台服客户端：{error}") from error
+            return
+        self.log("通过 Steam 启动《忘却前夜》。")
+        os.startfile(STEAM_GAME)
+
     def start_game(self):
         self.set_status(step="检查 biubiu 加速", state=RUNNING)
+        target = game_window()
+        if target:
+            self._use_window(target, log=True)
+        else:
+            self._detect_client()
         exe = find_biubiu()
         booster = None
-        target = game_window()
         if not target and exe:
             self.log(f"已找到 PC biubiu：{exe}")
             booster = Booster(self, exe)
             booster.ensure()
             target = game_window()
         elif not target:
-            self.log("未找到 PC biubiu，跳过加速。")
+            self.log("未找到 PC biubiu，跳过加速，直接启动游戏。")
         if self.hard_stop or not self.wait_if_paused():
-            raise FarmStop("已停止启动 Steam。")
+            raise FarmStop("已停止启动游戏。")
         launched = not target
         if launched:
-            self.set_status(step="等待 Steam 启动游戏", state=RUNNING)
-            self.log("通过 Steam 启动《忘却前夜》。")
-            os.startfile(STEAM_GAME)
+            self.set_status(step="等待启动游戏", state=RUNNING)
+            self.launch_game()
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline and not self.hard_stop and self.wait_if_paused():
                 target = game_window()
@@ -152,7 +205,8 @@ class SteamWorker(BattleWorker):
                     break
                 time.sleep(.5)
         if not target or self.hard_stop:
-            raise FarmStop("未等到 Steam 游戏窗口或已停止，请检查 Steam 登录及安装状态。")
+            raise FarmStop("未等到游戏窗口或已停止，请检查客户端登录及安装状态。")
+        self._use_window(target)
         if booster:
             booster.minimize()
         self.device.bind(target)
@@ -174,7 +228,7 @@ class SteamWorker(BattleWorker):
             if self.update_expired() or time.monotonic() >= until:
                 raise FarmStop("启动后游戏未进入最小化状态，已停止。")
             time.sleep(.05)
-        self.log("已请求最小化本次由脚本启动的 Steam 游戏。")
+        self.log("已请求最小化本次由脚本启动的游戏窗口。")
 
     def resume_scope(self):
         return ["steam", str(self.device.exe), self.device.proc.create_time(), self.startup.activity.name,
@@ -182,7 +236,7 @@ class SteamWorker(BattleWorker):
 
     def capture_scene(self):
         if self.device is None or not self.device.alive():
-            raise FarmStop("Steam 游戏窗口不可用。")
+            raise FarmStop("游戏窗口不可用。")
         if self.device.controller is not None:
             return self.device.screenshot()
         # 启动阶段切换窗口失败时，仍然保存原始画面，不能用它作点击依据。
@@ -196,7 +250,7 @@ class SteamWorker(BattleWorker):
             frame = job.get() if job.succeeded else None
             if frame is not None and frame.size and frame[::8, ::8].std() > 3:
                 return frame
-        raise FarmStop("无法读取启动阶段的 Steam 窗口画面。")
+        raise FarmStop("无法读取启动阶段的游戏窗口画面。")
 
     def loop(self):
         # 只改变工作线程的 DPI 上下文，控制台与模拟器保持原状。
@@ -222,7 +276,7 @@ class SteamWorker(BattleWorker):
         if self.update_attempted:
             raise FarmStop("本次任务已处理过更新，提示再次出现，停止以免重复重启。")
         self.update_attempted = True
-        self.step_label = "确认 Steam 游戏更新"
+        self.step_label = "确认游戏更新"
         self.set_status(step=self.step_label, state=RUNNING)
         self.startup.retry_navigation = self.startup.guard = None
         prompt = self.update_prompt
@@ -238,7 +292,7 @@ class SteamWorker(BattleWorker):
                 raise FarmStop("更新弹窗或确定按钮复核失败，停止点击。")
         finally:
             self.confirming_update = False
-        self.log("状态=Steam 更新，判定依据=更新弹窗和确定按钮连续匹配，动作=已点确定，等待退出和进入大学，最多 10 分钟。")
+        self.log("状态=游戏更新，判定依据=更新弹窗和确定按钮连续匹配，动作=已点确定，等待退出和进入大学，最多 10 分钟。")
         self.step_label = "等待游戏更新及进入大学（最多 10 分钟）"
         self.set_status(step=self.step_label, state=RUNNING)
         self.update_until = time.monotonic() + 600
@@ -247,11 +301,11 @@ class SteamWorker(BattleWorker):
             self.wait_updated_game()
         except FarmStop as error:
             if self.update_expired():
-                raise FarmStop("Steam 更新等待已满 10 分钟，未能进入大学。") from error
+                raise FarmStop("客户端更新等待已满 10 分钟，未能进入大学。") from error
             raise
         finally:
             self.update_until = None
-        self.step_label = "Steam 登录与恢复"
+        self.step_label = "客户端登录与恢复"
         self.set_status(step=self.step_label, state=RUNNING)
         self.startup.recovery_deadline = self.active_time() + 300
 
@@ -286,16 +340,17 @@ class SteamWorker(BattleWorker):
                         if self.hard_stop or self.pause or self.update_expired():
                             continue
                         if not game_window():
-                            self.log("确认旧进程退出，通过 Steam 重新启动一次。")
-                            os.startfile(STEAM_GAME)
+                            self.log("确认旧进程退出，重新启动客户端一次。")
+                            self.launch_game()
                         launched = True
                     time.sleep(.5)
                     continue
+                self._use_window(target)
                 self.device.bind(target)
                 self.startup.map_verified = False
                 self.minimize_launched_game()
                 bound = True
-                self.log("已连接更新后的 Steam 窗口，等待进入大学。")
+                self.log("已连接更新后的游戏窗口，等待进入大学。")
             if not self.device.alive():
                 raise FarmStop("更新后游戏再次退出，停止重复启动。")
             try:
@@ -319,10 +374,10 @@ class SteamWorker(BattleWorker):
                     time.sleep(1)
                     return
             time.sleep(.5)
-        raise FarmStop("已停止更新。" if self.hard_stop else "Steam 更新等待已满 10 分钟，未能进入大学。")
+        raise FarmStop("已停止更新。" if self.hard_stop else "客户端更新等待已满 10 分钟，未能进入大学。")
 
     def _rebind(self):
-        # 只在已经绑定过的客户端退出后启动 Steam，不接管加速器。
+        # 只在已经绑定过的客户端退出后重新启动游戏，不接管加速器。
         self.device.close()
         launched = False
         deadline = self.active_time() + 120
@@ -331,35 +386,36 @@ class SteamWorker(BattleWorker):
                 break
             target = game_window()
             if target:
+                self._use_window(target)
                 self.device.bind(target)
                 if launched:
                     self.minimize_launched_game()
                 self.startup.map_verified = False
                 return
             if not launched and not self.device.proc.is_running():
-                self.log("已确认 Steam 游戏进程退出，通过 Steam 重新启动《忘却前夜》。")
-                os.startfile(STEAM_GAME)
+                self.log("已确认游戏进程退出，重新启动客户端。")
+                self.launch_game()
                 launched = True
             time.sleep(1)
-        raise FarmStop("未能重新连接 Steam 游戏窗口，或已停止。")
+        raise FarmStop("未能重新连接游戏窗口，或已停止。")
 
     def recover(self, reason, owned_battle, challenge_clicked=False, *, initial=False):
-        self.step_label = "Steam 登录与恢复"
+        self.step_label = "客户端登录与恢复"
         self.set_status(step=self.step_label, state=RUNNING)
         self.startup.recovery_deadline = self.active_time() + 300
         saved_frame = None
         while True:
             # 上限必须在可重试的异常处理之外，否则进程已退出时会不断重试并保存同一帧。
             if self.hard_stop:
-                raise FarmStop("已停止 Steam 恢复。")
+                raise FarmStop("已停止客户端恢复。")
             if not initial and self.recover_events >= 3:
                 raise FarmStop("连续恢复次数已达上限。")
             if self.active_time() >= self.startup.recovery_deadline:
-                raise FarmStop("Steam 恢复超时。")
+                raise FarmStop("客户端恢复超时。")
             try:
                 if not initial:
                     self.recover_events += 1
-                    self.log(f"状态=Steam 恢复，判定依据={reason}，动作=第 {self.recover_events}/3 次检查窗口")
+                    self.log(f"状态=客户端恢复，判定依据={reason}，动作=第 {self.recover_events}/3 次检查窗口")
                     if self.last_frame is not None and self.last_frame is not saved_frame:
                         self.save_screen("recovering", try_capture=False)
                         saved_frame = self.last_frame
@@ -368,18 +424,18 @@ class SteamWorker(BattleWorker):
                     if owned_battle:
                         self.save_round(True)
                 phase = self.startup.enter_game()
-                self.log(f"Steam 接手位置={phase}，目标={self.startup.target}")
+                self.log(f"客户端接手位置={phase}，目标={self.startup.target}")
                 if phase == "续战提示":
                     if not owned_battle or self.round_counted or self.round_failed:
                         raise FarmStop("当前续战与所选任务无法核对，请手动处理。")
                     self.round_started = True
                     self.save_round(True)
                     if self.startup.continue_previous_battle() == "s6_wancheng":
-                        self.count_round("Steam 续战后成功结算", True)
+                        self.count_round("客户端续战后成功结算", True)
                     return "battle"
                 if phase == "结算页":
                     if owned_battle:
-                        self.count_round("Steam 恢复后确认结算", True)
+                        self.count_round("客户端恢复后确认结算", True)
                     return "battle"
                 if phase in ("战斗中", "选卡页") and owned_battle:
                     return "battle"

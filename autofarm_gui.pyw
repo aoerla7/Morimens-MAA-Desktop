@@ -26,15 +26,18 @@ from core.catalog import ACTIVITIES, CATALOG, PACKS, PACK_ERRORS, verify_selecti
 from core.errors import FarmStop
 from core.timing import Timing
 from paths import STORE
-from core import update_ui
+from core import admin_launch, update_ui
 from core.navigation import FARM_PAGES
 from steam_farm import STEAM_CUSTOM, STEAM_REGULAR, SteamWorker
+from platforms.steam.device import CLIENT_STEAM, CLIENT_TW
 
 CONFIG = ROOT / "config.json"
 DEFAULT_RUNS = 100
 DEFAULT_MODE = MUMU_REGULAR
 AVAILABLE_MODES = (*MUMU_MODES, STEAM_REGULAR, STEAM_CUSTOM)
 OLD_MODE_NAMES = {
+    "常规活动（Steam后台）": STEAM_REGULAR,
+    "自定义活动（Steam后台）": STEAM_CUSTOM,
     "常规活动（模拟器点击）": MUMU_REGULAR,
     "自定义活动（模拟器点击）": MUMU_CUSTOM,
     "常规活动（主屏幕点击）": STEAM_REGULAR,
@@ -48,6 +51,9 @@ OLD_MODE_NAMES = {
     "向未竟之国·单轮（模拟器）": MUMU_CUSTOM,
     "自定义选关（模拟器）": MUMU_CUSTOM,
 }
+
+CLIENT_CHOICES = (("自动", "auto"), ("Steam 版", CLIENT_STEAM), ("台服版", CLIENT_TW))
+CLIENT_MODE_LABELS = {value: label for label, value in CLIENT_CHOICES}
 
 PROJECT_URL = "https://github.com/aoerla7/Morimens-MAA-Desktop"
 FEEDBACK_URL = PROJECT_URL + "/issues/new/choose"
@@ -219,6 +225,13 @@ def read_config():
         return {}
 
 
+def load_client_mode(data=None):
+    """读取客户端版本选择：auto / steam / tw，无效或缺失回退自动。"""
+    source = read_config() if data is None else data
+    mode = source.get("client_mode", "auto") if isinstance(source, dict) else "auto"
+    return mode if mode in CLIENT_MODE_LABELS else "auto"
+
+
 def load_config():
     """返回 (上次填的次数, 上次选的模式, 快捷键字典)
 
@@ -244,7 +257,7 @@ def load_config():
         return DEFAULT_RUNS, DEFAULT_MODE, dict(DEFAULT_HOTKEYS)
 
 
-def save_config(runs, mode, hotkeys=None, *, mumu_root=None):
+def save_config(runs, mode, hotkeys=None, *, mumu_root=None, client=None, client_mode=None):
     """写配置。hotkeys 为 None 时保留文件里已有的（避免只改次数时把快捷键抹掉）"""
     data = read_config()
     data["last_runs"] = int(runs)
@@ -253,6 +266,10 @@ def save_config(runs, mode, hotkeys=None, *, mumu_root=None):
         data["hotkeys"] = {a: normalize(hotkeys.get(a, "")) for a, _ in ACTIONS}
     if mumu_root is not None:
         data["mumu_root"] = str(mumu_root)
+    if client is not None:
+        data["client"] = str(client)
+    if client_mode is not None:
+        data["client_mode"] = client_mode if client_mode in CLIENT_MODE_LABELS else "auto"
     try:
         with open(CONFIG, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
@@ -330,6 +347,13 @@ class App:
                                      values=list(AVAILABLE_MODES), state="readonly", width=1)
         self.mode_box.pack(fill="x", pady=(4, 12))
         self.mode_box.bind("<<ComboboxSelected>>", self.on_mode_change)
+
+        ttk.Label(left, text="客户端版本", style="PanelMuted.TLabel").pack(anchor="w")
+        self.client_var = tk.StringVar(value=CLIENT_MODE_LABELS[load_client_mode(read_config())])
+        self.client_box = ttk.Combobox(left, values=[name for name, _ in CLIENT_CHOICES],
+                                       textvariable=self.client_var, width=1, state="readonly")
+        self.client_box.pack(fill="x", pady=(4, 12))
+        self.client_box.bind("<<ComboboxSelected>>", self.on_client_change)
 
         self.target_row = ttk.Frame(left, style="Panel.TFrame")
         ttk.Label(self.target_row, text="活动", style="PanelMuted.TLabel").pack(anchor="w")
@@ -579,7 +603,7 @@ class App:
         if body.startswith(("游戏窗口当前为 ", "已确认游戏窗口画面 ")) or body.endswith("自动换算识别和操作坐标。"):
             return None
         if body.startswith(("画面=", "等待 AUTO 亮起，", "战斗画面被游戏放大裁切，",
-                            "已清理 ", "Steam 接手位置=", "接手位置=",
+                            "已清理 ", "客户端接手位置=", "接手位置=",
                             "MaaFramework 已连接")) or re.match(r"MuMu 实例 [0-9]+，ADB ", body):
             return None
         if re.match(r"已确认 [a-z0-9_]+ → [a-z0-9_]+$", body) or " 从当前画面开始，目标 " in body:
@@ -594,7 +618,7 @@ class App:
             self._announced_round = number
             step = "正在准备战斗" if body.startswith("状态=s4_") else "正在选择助战"
             return f"开始第 {number} 局，{step}。", None
-        if re.match(r"状态=[^，]+，(连续确认后点击|Steam 滑动)", body):
+        if re.match(r"状态=[^，]+，(连续确认后点击|客户端滑动)", body):
             return None
         result = re.fullmatch(r"第 (\d+)/(\d+) 次完成（([^）]+)）(，用时 .+)?", body)
         if result:
@@ -770,7 +794,8 @@ class App:
         if mode in MUMU_MODES and mumu_root is None:
             self._log("未选择 MuMu 安装目录，刷本未启动。")
             return
-        config_saved = save_config(total, mode, self.hotkeys, mumu_root=mumu_root)
+        client_mode = self.client_mode_value()
+        config_saved = save_config(total, mode, self.hotkeys, mumu_root=mumu_root, client_mode=client_mode)
         self.log_q = queue.Queue()
         self._timing = Timing()
         self._announced_round = None
@@ -783,8 +808,9 @@ class App:
             if mode in (STEAM_REGULAR, STEAM_CUSTOM):
                 custom = mode == STEAM_CUSTOM
                 self.worker = SteamWorker(total, self._log, self._status, mode=mode,
-                                          activity=activity if custom else None, stage=stage if custom else 1)
-                instruction = (f"Steam · {activity.name} · {activity.target_name(stage)}，目标 {total} 次"
+                                          activity=activity if custom else None, stage=stage if custom else 1,
+                                          client=read_config().get("client"), client_mode=client_mode)
+                instruction = (f"客户端 · {activity.name} · {activity.target_name(stage)}，目标 {total} 次"
                                if custom else "从已选关卡编队或战斗中接手")
             elif mode == MUMU_CUSTOM:
                 self.worker = MuMuFarmWorker(total, self._log, self._status, mode=mode,
@@ -857,7 +883,9 @@ class App:
         hard = pretty(self.hotkeys.get("hard", ""))
         if self.mode_var.get() in (STEAM_REGULAR, STEAM_CUSTOM):
             start = "自动登录选关" if self.mode_var.get() == STEAM_CUSTOM else "请先手动选关进入编队"
-            self.tip_var.set(f"Steam · {start}\n最小化运行，打开暂停。\nbiubiu 未安装时跳过；窗口支持 720P / 1080P。")
+            choice = self.client_var.get() if hasattr(self, "client_var") else "自动"
+            policy = "自动识别 Steam / 台服" if choice == "自动" else f"固定使用{choice}"
+            self.tip_var.set(f"客户端 · {start}\n最小化运行，打开暂停。\n{policy}；未安装 biubiu 时直接启动。\n窗口支持 720P / 1080P。")
         elif self.mode_var.get() == MUMU_CUSTOM:
             self.tip_var.set(f"选活动、关卡和次数，成功结算计数，刷满后自动停止。停止键 {hard}。")
         else:
@@ -1003,6 +1031,21 @@ class App:
         if var:
             var.set(pretty(""))
 
+    def client_mode_value(self):
+        label = self.client_var.get()
+        for name, value in CLIENT_CHOICES:
+            if name == label:
+                return value
+        return "auto"
+
+    def on_client_change(self, _event=None):
+        self._refresh_hotkey_ui()
+        if self.selftesting:
+            return
+        mode = self.client_mode_value()
+        save_config(self._runs_now(), self.mode_var.get(), self.hotkeys, client_mode=mode)
+        self._log(f"客户端版本已选择：{self.client_var.get()}")
+
     def on_mode_change(self, _event=None):
         self.refresh_target_controls()
         mode = self.mode_var.get()
@@ -1047,7 +1090,7 @@ class App:
             self.worker.hard_stop = True
             if isinstance(self.worker, SteamWorker):
                 # 先让工作线程在 finally 中释放控制器并还原窗口。
-                self.status_var.set("正在停止 Steam 操作并恢复窗口…")
+                self.status_var.set("正在停止客户端操作并恢复窗口…")
                 self.root.after(150, self.on_close)
                 return
             try:
@@ -1072,6 +1115,7 @@ class App:
         self.btn_hard.config(state="normal" if running else "disabled")
         # 运行中不允许改模式（流程已按当前模式跑）
         self.mode_box.config(state="disabled" if running else "readonly")
+        self.client_box.config(state="disabled" if running else "readonly")
         self.runs_entry.config(state="disabled" if running else "normal")
         for field in (self.activity_box, self.stage_box):
             field.config(state="disabled" if running or empty else "readonly")
@@ -1161,6 +1205,7 @@ class App:
 
     def _poll_log(self):
         self._sync_window_prompt()
+        self._remember_client()
         try:
             while True:
                 item = self.log_q.get_nowait()
@@ -1224,6 +1269,14 @@ class App:
         self._update_timing()
         self.root.after(200, self._poll_log)
 
+    def _remember_client(self):
+        client = getattr(self.worker, "client", None)
+        if not client or client == getattr(self, "_saved_client", None):
+            return
+        if read_config().get("client") != client:
+            save_config(self._runs_now(), self.mode_var.get(), self.hotkeys, client=client)
+        self._saved_client = client
+
     def _update_timing(self):
         values = self._timing.labels(self._progress_total - self._progress_done,
                                      self._progress_state == ABORTED)
@@ -1248,26 +1301,6 @@ class App:
         self.count_var.set(f"{self._progress_done} / {self._progress_total} 次")
         self.status_label.configure(foreground=self._status_color())
         self._draw_progress()
-
-
-def ensure_admin():
-    """游戏以管理员权限运行，Windows 会丢弃普通权限进程发给它的模拟点击。
-    脚本必须同样提权。未提权时弹 UAC 重启自己；用户拒绝则降级运行并警告。"""
-    import ctypes, sys
-    try:
-        if ctypes.windll.shell32.IsUserAnAdmin():
-            return True
-    except Exception:
-        return False
-    if getattr(sys, "frozen", False):
-        # 打包版 exe 自带 requireAdministrator 清单，走到这里说明用户拒绝了 UAC
-        return False
-    script = str(Path(__file__).resolve())
-    ret = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", sys.executable, f'"{script}"', None, 1)
-    if ret > 32:          # 用户点了「是」，已拉起提权实例，当前实例退出
-        sys.exit(0)
-    return False          # 用户点了「否」
 
 
 def selftest():
@@ -1329,7 +1362,7 @@ def selftest():
             print(f"{mode} 加载正常")
         if "--check-jiemo" in sys.argv and "星海终焉·劫末战线" not in PACKS:
             raise RuntimeError("缺少劫末战线活动配置")
-        print("Steam 控制器及模板 OK")
+        print("客户端控制器及模板 OK")
         print("界面构建 OK")
         root.destroy()
         print("界面正常关闭")
@@ -1359,9 +1392,15 @@ def check_jiemo(startup, worker):
 
 
 def main():
+    if admin_launch.SETUP_FLAG in sys.argv:
+        sys.exit(admin_launch.install_from_cli())
     if "--selftest" in sys.argv:
         sys.exit(selftest())
-    admin = ensure_admin()
+    admin_notes = []
+    admin = admin_launch.ensure_admin(admin_notes.append)
+    if admin is None:
+        # 已转交计划任务拉起的管理员实例，当前普通权限进程退出。
+        return
     root = tk.Tk()
     try:
         root.iconbitmap(default=sys.executable if getattr(sys, "frozen", False) else str(ROOT / "app_icon.ico"))
@@ -1383,8 +1422,9 @@ def main():
         app._log(STORE.selected.warning)
         messagebox.showwarning("已回退资源", STORE.selected.warning, parent=root)
     if not admin:
-        app._log("⚠ 未以管理员身份运行：游戏是管理员权限，点击会被系统丢弃，"
-                 "「开始」不会有任何效果。重新双击启动并在弹窗点「是」即可。")
+        reason = f"（原因：{'；'.join(admin_notes)}）" if admin_notes else ""
+        app._log("⚠ 未以管理员身份运行：台服客户端无法启动，游戏点击也可能被系统丢弃。"
+                 f"{reason}请关闭后重新启动，在提示里点「是」完成一次管理员确认即可。")
     root.mainloop()
 
 
