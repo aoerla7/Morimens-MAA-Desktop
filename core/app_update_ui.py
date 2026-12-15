@@ -1,4 +1,5 @@
 """在 Tk 主线程合并检查结果，并等现有对话框和任务结束。"""
+from ctypes import windll, wintypes
 from queue import Empty, SimpleQueue
 import threading
 import tkinter as tk
@@ -8,6 +9,14 @@ import webbrowser
 
 from core import app_update
 from core.app_version import APP_VERSION, version_key
+
+
+def _window_enabled(root):
+    # Windows 原生消息框会禁用父窗口，但不一定有 Tk grab。
+    enabled = windll.user32.IsWindowEnabled
+    enabled.argtypes = (wintypes.HWND,)
+    enabled.restype = wintypes.BOOL
+    return enabled(int(root.wm_frame(), 0))
 
 
 class UpdateReminder:
@@ -74,7 +83,7 @@ class UpdateReminder:
         return (not (app.worker_thread and app.worker_thread.is_alive())
                 and not app.resource_busy and not app.choosing_mumu
                 and self.dialog is None and root.state() in ("normal", "zoomed")
-                and root.grab_current() is None)
+                and root.grab_current() is None and _window_enabled(root))
 
     def poll(self):
         if self.closed:
