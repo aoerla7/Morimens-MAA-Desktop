@@ -23,6 +23,8 @@ from hotkeys import (ACTIONS, ACTION_LABEL, DEFAULT_HOTKEYS, HotkeyManager,
 from mumu_farm import (MUMU_REGULAR, MUMU_CUSTOM, MUMU_MODES, MuMuFarmWorker,
                        find_mumu_root, validate_mumu_root)
 from core.catalog import ACTIVITIES, CATALOG, PACKS, PACK_ERRORS, verify_selection
+from core.app_update_ui import UpdateReminder
+from core.app_version import APP_VERSION, version_key
 from core.errors import FarmStop
 from core.timing import Timing
 from paths import STORE
@@ -321,13 +323,25 @@ class App:
 
         header = ttk.Frame(root, padding=(14, 9))
         header.pack(fill="x")
-        ttk.Label(header, text="忘却前夜maa小助手", style="Title.TLabel").pack(side="left")
-        self.folder_button = SoftButton(header, text="文件夹", command=self.on_open_dir, width=68, height=30)
+        title = ttk.Frame(header)
+        title.pack(side="left")
+        ttk.Label(title, text="忘却前夜maa小助手", style="Title.TLabel").pack(side="left")
+        self.version_label = ttk.Label(title, text=f" (v{APP_VERSION})", style="Muted.TLabel")
+        self.version_label.pack(side="left")
+        self.app_updates = UpdateReminder(self, THEMES)
+        header_font = tkfont.Font(root=root, family=self.font_family, size=9)
+
+        def header_width(text, minimum):
+            return max(minimum, header_font.measure(text) + 16)
+        self.folder_button = SoftButton(header, text="文件夹", command=self.on_open_dir, width=header_width("文件夹", 68), height=30)
         self.folder_button.pack(side="right")
-        self.hotkey_button = SoftButton(header, text="快捷键", command=self.on_hotkeys, width=68, height=30)
+        self.hotkey_button = SoftButton(header, text="快捷键", command=self.on_hotkeys, width=header_width("快捷键", 68), height=30)
         self.hotkey_button.pack(side="right", padx=5)
-        self.resource_button = SoftButton(header, text="资源", command=self.on_resources, width=56, height=30)
+        self.resource_button = SoftButton(header, text="资源", command=self.on_resources, width=header_width("资源 ↑", 56), height=30)
         self.resource_button.pack(side="right", padx=(0, 5))
+        self.update_button = SoftButton(header, text="检查更新", command=self.app_updates.check_manually,
+                                        width=header_width("检查更新", 76), height=30)
+        self.update_button.pack(side="right", padx=(0, 5))
         self.theme_button = SoftButton(header, text="☾", command=self.toggle_theme, width=40, height=30)
         self.theme_button.pack(side="right", padx=(0, 8))
 
@@ -537,7 +551,8 @@ class App:
         s.configure("TScrollbar", background=c["button"], troughcolor=c["bg"], bordercolor=c["bg"], arrowcolor=c["muted"])
         s.configure("TSeparator", background=c["line"])
         self.theme_button.configure(text="☾" if self.theme == "light" else "☀")
-        for button in (self.btn_start, self.btn_pause, self.btn_hard, self.theme_button, self.folder_button, self.hotkey_button, self.resource_button):
+        for button in (self.btn_start, self.btn_pause, self.btn_hard, self.theme_button, self.folder_button, self.hotkey_button,
+                       self.resource_button, self.update_button):
             button.set_theme(c, (self.font_family, 9))
         self.log_box.configure(background=c["panel"], foreground=c["fg"], insertbackground=c["fg"],
                                selectbackground=c["button"], selectforeground=c["fg"])
@@ -759,6 +774,8 @@ class App:
             self.resource_busy = False
 
     def on_start(self):
+        if self.app_updates.dialog is not None or self.app_updates.closed:
+            return
         if self.resource_busy or self.restart_required:
             self._log("请先关闭资源管理，已切换资源时请重启控制台。")
             return
@@ -1086,6 +1103,7 @@ class App:
             self._log(f"打不开文件夹：{e}")
 
     def on_close(self):
+        self.app_updates.close()
         if self.worker and self.worker_thread.is_alive():
             self.worker.hard_stop = True
             if isinstance(self.worker, SteamWorker):
@@ -1120,8 +1138,9 @@ class App:
         for field in (self.activity_box, self.stage_box):
             field.config(state="disabled" if running or empty else "readonly")
 
-    def _log(self, line):
-        self.log_q.put(line)
+    def _log(self, line, *, visible=True):
+        if visible:
+            self.log_q.put(line)
         if self.selftesting:
             return
         try:  # 同步落盘，崩溃也有据可查
@@ -1267,6 +1286,7 @@ class App:
                     from tkinter import messagebox
                     messagebox.showwarning("刷本已停止", notice, parent=self.root)
         self._update_timing()
+        self.app_updates.poll()
         self.root.after(200, self._poll_log)
 
     def _remember_client(self):
@@ -1320,6 +1340,10 @@ def selftest():
         root = tk.Tk()
         root.withdraw()
         app = App(root, selftesting=True)
+        version_key(APP_VERSION)
+        if app.version_label.cget("text") != f" (v{APP_VERSION})":
+            raise RuntimeError("程序版本显示异常")
+        print(f"程序版本 {APP_VERSION}")
         from steam_farm import SteamStartup, maa_backend
         from steam_biubiu import Booster
         if PACK_ERRORS:
@@ -1425,6 +1449,7 @@ def main():
         reason = f"（原因：{'；'.join(admin_notes)}）" if admin_notes else ""
         app._log("⚠ 未以管理员身份运行：台服客户端无法启动，游戏点击也可能被系统丢弃。"
                  f"{reason}请关闭后重新启动，在提示里点「是」完成一次管理员确认即可。")
+    app.app_updates.startup()
     root.mainloop()
 
 
