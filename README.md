@@ -6,7 +6,7 @@ Windows 桌面工具，支持 Steam 和 MuMu 模拟器。小助手通过画面�
 
 ## 第一次使用
 
-1. 下载 **Morimens-MAA-Desktop-20261215.zip**，完整解压到你管理的可写目录。保留同目录的 activities 和 models。首次使用无需另装资源包。
+1. 下载 **Morimens-MAA-Desktop-20261215-02.zip**，完整解压到你管理的可写目录。保留同目录的 activities 和 models。首次使用无需另装资源包。
 2. 打开「忘却前夜maa小助手.exe」，核对来源后按提示授予权限。阅读使用须知，可关闭启动时检查更新。
 3. Steam 使用 1280×720 或 1920×1080 窗口，MuMu 使用 1920×1080。常规模式先手动选关到编队页，自定义模式在助手里选择活动及关卡。
 4. 核对关卡、难度、体力和次数，首次只跑一局并观察全过程。Steam 后台运行时保持游戏最小化，打开查看时助手会暂停点击。
@@ -30,6 +30,8 @@ Windows 桌面工具，支持 Steam 和 MuMu 模拟器。小助手通过画面�
 构建使用 .venv 中的 PyInstaller 和 MorimensFarm.spec。将生成的 EXE 与 activities、models 放在一起。自有源码采用 [MIT](LICENSE)。游戏素材、Tk 图标、OCR 模型和依赖各自保留原有权利。资源签名私钥和实机回放样本不随源码分发。
 
 ## 问题反馈与功能建议
+
+在小助手左侧「任务设置」下方，点击 GitHub 图标可打开本页，点击「问题反馈」可提交问题或建议。点击邮箱即可复制地址。
 
 遇到问题时，可以先[查看已有反馈](https://github.com/aoerla7/Morimens-MAA-Desktop/issues)，也可以[报告问题或提出建议](https://github.com/aoerla7/Morimens-MAA-Desktop/issues/new/choose)。请写明使用的平台、分辨率和出错前的操作，方便复现。
 

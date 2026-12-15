@@ -15,3 +15,7 @@ det.onnx、rec.onnx 与 keys.txt 取自 [sut114514/MorimensMAA 的固定版本](
 ## 其他组件
 
 Python、Tcl/Tk、OpenCV、NumPy、keyboard、psutil、cryptography、CFFI、pycparser、StrEnum 等各自的许可与版权信息见 licenses 目录。使用 [PyInstaller](https://pyinstaller.org/) 打包。游戏界面识别图片及游戏标识的权利归相应权利人所有。
+
+## GitHub 图标
+
+项目主页入口使用 GitHub 提供的[浅色界面图标](https://github.githubassets.com/favicons/favicon.png)和[深色界面图标](https://github.githubassets.com/favicons/favicon-dark.png)。GitHub 标识归 GitHub 所有，用于指示项目链接。

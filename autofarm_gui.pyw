@@ -9,6 +9,7 @@ import re
 import queue
 import sys
 import threading
+import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
@@ -46,6 +47,41 @@ OLD_MODE_NAMES = {
     "自定义刷本（模拟器）": MUMU_CUSTOM,
     "向未竟之国·单轮（模拟器）": MUMU_CUSTOM,
     "自定义选关（模拟器）": MUMU_CUSTOM,
+}
+
+PROJECT_URL = "https://github.com/aoerla7/Morimens-MAA-Desktop"
+FEEDBACK_URL = PROJECT_URL + "/issues/new/choose"
+CONTACT_EMAIL = "2913375920@qq.com"
+# GitHub 官方 favicon，随程序内置，打开界面无需联网。
+# https://github.githubassets.com/favicons/favicon.png 和 favicon-dark.png
+GITHUB_MARKS = {
+    "light": (
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAAXNSR0IArs4c6QAAAARn"
+        "QU1BAACxjwv8YQUAAANTSURBVHgBvVeNTdtAFH7vbCilUptuYFQihUhNzQQJEzSZoGSChgkIEwATNJ0AmICM4ISKWCKoHiGt"
+        "VDUCn1/v2cRx4nNIcNRPgpzvnd/fvT8jLAnLsgrGVqEOQlaR0AYECwgKIRFhpNYeITkQYFeOf195njdahi8+K7hUsgzcaCPi"
+        "51jgElDKdGTweOK5rgcvUYAtNl+/PVbLFuSBoDP/j3Hiec5oaQUiqzevFdGCNYAAPEkPBzpviPmNYrlsr1M4g3kxz2KxbGto"
+        "U6zb8nnoPBF7IIzyOeH8gvp/Gf2uCJUZRNRRK2e6FXnCsuxCSgEOuJTlBO3h4KZxP+jvKGbNWBFOu5AxdeO/aO9JMBwOb/vv"
+        "792bJlBwNKsXWOYbeZx4jlxv4ubPlBG+2L+7c2ILLFtpPh4XslLLKtkWjGGUjHjeMzFI8fbpYYf5mPzAea5j+GjATOp4Tsg4"
+        "s8B4ruPBkjDEBnuhKdgqBPyiPQSyBjlhZgS0qqZ1jgVhjGVddyCMWDC6kBP+FjgZQaxKu6wLFQU10GvQXsWlWeBrQwqaeqqo"
+        "ClXjP+lIciyuYE0Yuj+mWZIACrI5Da15Arssq3bngAdpQZZYpcPlApHOoIKA/wVEraFCezdhZbbX6xkCW7M7Yg94uvPGtqzC"
+        "mrBbsmtaAoInKICelkY5B5EECOWhdj9AR0TNRKtCbXevkluJ4l7la1alZdlCbhmXujh4wuluuXIMOYSrlD7LonOtCbvhh71K"
+        "Ry0iLQlOwukW8HTSnrkuKFedEYne0HW6sEho0bbBDKqEcJgReJEYws6922s+teNpywzrtqQjuW10zYfgOs0EL4eDXkPHdLf8"
+        "8UJdeB2WgE9ih0t9WAd4oQSfh+yVPmjgN+77fiAaqUZC8jyTa0DZtCQLJWvSZ+JCJF+JdkIYj2ctPiRJHPALPF4p5VphXc/A"
+        "IlpCuCf/ivbkeW4otdXMFsRzIfq+mohuHVgBKnNooXBlULLLpr4LeCwPyLyIA1B94QhCJyDxS2Dw7m7QP3+JAmEgo2goe2YM"
+        "yvgwmfVEEsNBH1dVQGf5BNpmxAd5EuaUhJzg+FF3vp813CzshkO33+Z0UUy+w7LgohaO5tjhd5UhrbXMFtwdeXx/9py6vlU6"
+        "6T98qp4a9HCubgAAAABJRU5ErkJggg=="
+    ),
+    "dark": (
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAsTAAALEwEAmpwYAAAAAXNSR0IArs4c6QAAAARn"
+        "QU1BAACxjwv8YQUAAAHdSURBVHgBvVeLbYNADDVdoHSDG4ENwgjpBMkG6QbtBkknIBtEnaDdADoBbEA6gWuXQ3GR7wOc8qSn"
+        "SPhvkzuTQSQQMaefLXFDLIiGmFvxldgRG+IX8SPLsiukAAU2xDOxx3mo2BaWgismHnE9jrZ7s6tuMR1ajO0GKRaYNrhMorh3"
+        "5VoSBjwzbxWDCy5Lil/ailgrPnMtAe2F2wn5Hm+J9Nbxp2AvZNKuVPwetdZrKJQuGfCPMI/0baTSOai0EJ4EKlmVC3tYCdRH"
+        "wOBR5Q8wHK8aOhiO1bVorK8phqPd0/4dJIKnCxULa4dw3vEZTkK7S2oegVH0u2S3mfCpPDOcQNJKPdAK+nsJ7wW10Ixn4xA+"
+        "pRwDD1x5fOUOdA6bDaQLXjpEHSfw7RC+QDrsHc+b8ZJxYXUS5OPg8b8bj2LfvvcKCxEIzshHRXkavhG3+H8HaK2zMiJoYXXr"
+        "QPBKGplJsK3tjObk4gl+wXiYqfFJCHublLailZ4EysjgJ814upKdRHc4uYp4gPAIQmjRdc8oFRcwExHBjdTPFAcclOc8Kp5h"
+        "uNN/iI90Or5DIAGHqCM+k30DEVU41/MI26jKo4DDX3JtAidcs1vg7eM0NoEeb98EBlIBAyu50DNzKv4F8Mg9kvfoSM0AAAAA"
+        "SUVORK5CYII="
+    ),
 }
 
 THEMES = {
@@ -315,6 +351,27 @@ class App:
         self.runs_entry.pack(fill="x", pady=(4, 0))
         self.choose_activity()
 
+        # 把联系入口放在设置区下缘，避免挤占任务操作和日志空间。
+        contact = ttk.Frame(left, style="Panel.TFrame")
+        contact.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Separator(contact).pack(fill="x", pady=(0, 6))
+        links = ttk.Frame(contact, style="Panel.TFrame")
+        links.pack(fill="x")
+        self.github_marks = {}
+        for theme, data in GITHUB_MARKS.items():
+            mark = tk.PhotoImage(master=root, data=data)
+            self.github_marks[theme] = mark.subsample(2) if root.winfo_fpixels("1i") < 150 else mark
+        self.github_link = ttk.Button(links, text=" GitHub", compound="left", style="Link.TButton",
+                                      command=lambda: self.open_project(PROJECT_URL))
+        self.github_link.pack(side="left")
+        self.feedback_link = ttk.Button(links, text="问题反馈 ↗", style="Link.TButton",
+                                        command=lambda: self.open_project(FEEDBACK_URL))
+        self.feedback_link.pack(side="right")
+        self.email_link = ttk.Button(contact, text=CONTACT_EMAIL + "  复制", style="Link.TButton",
+                                     command=self.copy_email)
+        self.email_link.pack(anchor="w", pady=(3, 0))
+        self.email_timer = None
+
         progress = ttk.Frame(right)
         progress.pack(fill="x", pady=(0, 10))
         self.ring_size = round(100 * root.winfo_fpixels("1i") / 96)
@@ -388,6 +445,30 @@ class App:
         self.root.after(200, self._poll_log)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
+    def open_project(self, url):
+        try:
+            if webbrowser.open(url):
+                return
+        except (OSError, webbrowser.Error):
+            pass
+        messagebox.showwarning("无法打开浏览器", f"请在浏览器中打开以下地址：\n{url}", parent=self.root)
+
+    def copy_email(self):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(CONTACT_EMAIL)
+        except tk.TclError:
+            messagebox.showwarning("复制失败", f"请手动复制邮箱：{CONTACT_EMAIL}", parent=self.root)
+            return
+        if self.email_timer is not None:
+            self.root.after_cancel(self.email_timer)
+        self.email_link.configure(text=CONTACT_EMAIL + "  已复制")
+        self.email_timer = self.root.after(1800, self.reset_email)
+
+    def reset_email(self):
+        self.email_timer = None
+        self.email_link.configure(text=CONTACT_EMAIL + "  复制")
+
     def apply_theme(self):
         c = THEMES[self.theme]
         s = self.style
@@ -410,6 +491,15 @@ class App:
         s.configure("PanelMuted.TLabel", background=c["panel"], foreground=c["muted"])
         s.configure("TButton", padding=(8, 5), background=c["button"], foreground=c["fg"], bordercolor=c["line"])
         s.map("TButton", background=[("active", c["line"])], foreground=[("disabled", c["muted"])])
+        s.layout("Link.TButton", [("Button.focus", {"children": [
+            ("Button.padding", {"children": [("Button.label", {"sticky": "w"})]})]})])
+        s.configure("Link.TButton", background=c["panel"], foreground=c["muted"],
+                    focuscolor=c["accent"], padding=(1, 2), width=0)
+        s.map("Link.TButton", foreground=[("active", c["accent"]), ("focus", c["accent"])],
+              background=[("active", c["panel"])])
+        for link in (self.github_link, self.feedback_link, self.email_link):
+            link.configure(cursor="hand2")
+        self.github_link.configure(image=self.github_marks[self.theme])
         s.configure("Accent.TButton", background=c["accent"], foreground=c["inverse"])
         s.map("Accent.TButton", background=[("disabled", c["button"]), ("active", c["muted"])], foreground=[("disabled", c["muted"])])
         s.configure("Tool.TButton", padding=(6, 3), background=c["bg"], bordercolor=c["bg"])
