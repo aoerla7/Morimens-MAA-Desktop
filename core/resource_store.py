@@ -10,6 +10,9 @@ from uuid import uuid4
 from core.resource_pack import check, digest, verify, unpack
 
 
+BUILTIN_VERSION = "2026.12.15.01"
+
+
 @dataclass(frozen=True)
 class Selection:
     current: str = ""
@@ -18,7 +21,7 @@ class Selection:
 
     @property
     def label(self):
-        return self.current.split("_")[0] or "初始资源"
+        return self.current.split("_")[0] or f"内置 {BUILTIN_VERSION}"
 
 
 class Store:
@@ -110,4 +113,4 @@ class Store:
         previous = self.checked(self.selected.previous)
         self.switch(previous, "")
         self.prune(self.selected.current)
-        return previous.split("_")[0] or "初始资源"
+        return Selection(previous).label

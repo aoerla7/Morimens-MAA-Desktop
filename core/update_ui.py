@@ -11,6 +11,7 @@ from tkinter.scrolledtext import ScrolledText
 from uuid import uuid4
 
 from core import online
+from core.resource_store import BUILTIN_VERSION
 from paths import ROOT, SOURCE, STORE
 
 NOTICE = SOURCE / "DISCLAIMER.md"
@@ -121,7 +122,8 @@ def background(job, callback, widget):
 
 
 def newer(update):
-    return not STORE.selected.current or update.version > STORE.selected.label
+    local = STORE.selected.label if STORE.selected.current else BUILTIN_VERSION
+    return update.version > max(local, BUILTIN_VERSION)
 
 
 def startup(app):

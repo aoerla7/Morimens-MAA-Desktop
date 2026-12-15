@@ -101,7 +101,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
         self.current_frame = False
 
         frame = self.normalize_frame(self.device.screenshot())
-        if self.update_prompt.matches(frame):
+        if not self.confirming_update and self.update_prompt.matches(frame):
             raise UpdateNeeded("识别到游戏更新提示。")
         if frame.shape[:2] != (REF_H, REF_W):
             raise FarmStop("游戏当前未处于横屏，重新识别当前画面。")
@@ -236,6 +236,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
         if state in FAILURE_ACTIONS and self.activity.difficulty != "癫狂":
             raise FarmStop(f"「{self.activity.name}」出现复活或失败提示，保留现场，不自动重挑。")
 
+    confirming_update = False
     adopt_regular_battle = False
     retryable_steps = frozenset()
 
@@ -310,6 +311,9 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
 
         def recover_current(reason, initial=False):
             if not self.custom:
+                if reason == "更新提示" and self.capture_source == "steam":
+                    self.handle_game_update()
+                    raise FarmStop("游戏已更新并点击进入大学。常规模式请手动选到目标编队后重新开始。")
                 raise FarmStop(reason)
             try:
                 after_recover(self.recover(reason, owned_battle, challenge_clicked, initial=initial))

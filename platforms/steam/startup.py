@@ -67,7 +67,7 @@ class SteamStartup(Navigation):
         return self.last_frame
 
     def stopped(self):
-        return self.worker.hard_stop or self.worker.pause
+        return self.worker.hard_stop or self.worker.pause or self.worker.update_expired()
 
     def wait_for(self, state, identify, timeout=None, *, update_deadline=None):
         # 只在下一页仍未出现、上一按钮连续两帧仍位于原处时补点。
@@ -98,7 +98,7 @@ class SteamStartup(Navigation):
 
     def send_checked(self, guard, point=None, swipe=None):
         deadline = self.active_time() + 30
-        while self.ready() and self.active_time() < deadline:
+        while not self.worker.update_expired() and self.ready() and self.active_time() < deadline:
             try:
                 if not self.worker.wait_mouse(self.stopped, guard):
                     return False

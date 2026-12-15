@@ -2,9 +2,9 @@ import ctypes
 import os
 import time
 from core.battle import BattleWorker
-from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop
+from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop, UpdateNeeded
 from farm_core import RUNNING
-from platforms.steam.device import SteamDevice, game_window, maa_backend, user
+from platforms.steam.device import SteamDevice, SteamFrameUnavailable, game_window, maa_backend, user
 from platforms.steam.startup import SteamStartup
 from steam_biubiu import Booster, find_biubiu
 
@@ -16,6 +16,8 @@ STEAM_GAME = "steam://rungameid/3052450"
 
 
 class SteamWorker(BattleWorker):
+    update_attempted = False
+    update_until = None
     allow_bars = True
     allow_clipped_auto = True
     adopt_regular_battle = True
@@ -82,6 +84,8 @@ class SteamWorker(BattleWorker):
         started = None
         try:
             while not self.hard_stop:
+                if self.update_expired():
+                    raise FarmStop("Steam 更新等待已满 10 分钟。")
                 if not self.device.alive():
                     raise FarmStop("Steam 游戏进程已退出。")
                 if user.IsIconic(self.device.hwnd) or self.device.can_click():
@@ -114,7 +118,7 @@ class SteamWorker(BattleWorker):
     def prepare_startup(self, step):
         self.step_label = step
         self.set_status(step=step, state=RUNNING)
-        self.device = SteamDevice(self.log, lambda: self.hard_stop)
+        self.device = SteamDevice(self.log, lambda: self.hard_stop or self.update_expired())
         target = game_window()
         if target:
             self.device.bind(target)
@@ -161,13 +165,13 @@ class SteamWorker(BattleWorker):
     def minimize_launched_game(self):
         # 只最小化脚本拉起的游戏一次。用户随后打开时仍由 _shot 暂停。
         h = self.device.hwnd
-        if self.hard_stop or self.pause or user.IsIconic(h) or self.device.can_click():
+        if self.hard_stop or self.update_expired() or self.pause or user.IsIconic(h) or self.device.can_click():
             return
         if not self.device.alive() or not user.ShowWindowAsync(h, 6):
             raise FarmStop("启动后无法最小化游戏，未发送登录点击。")
         until = time.monotonic() + 5
         while self.device.alive() and not user.IsIconic(h) and not self.hard_stop:
-            if time.monotonic() >= until:
+            if self.update_expired() or time.monotonic() >= until:
                 raise FarmStop("启动后游戏未进入最小化状态，已停止。")
             time.sleep(.05)
         self.log("已请求最小化本次由脚本启动的 Steam 游戏。")
@@ -213,6 +217,109 @@ class SteamWorker(BattleWorker):
             finally:
                 if previous:
                     set_dpi(ctypes.c_void_p(previous))
+
+    def handle_game_update(self):
+        if self.update_attempted:
+            raise FarmStop("本次任务已处理过更新，提示再次出现，停止以免重复重启。")
+        self.update_attempted = True
+        self.step_label = "确认 Steam 游戏更新"
+        self.set_status(step=self.step_label, state=RUNNING)
+        self.startup.retry_navigation = self.startup.guard = None
+        prompt = self.update_prompt
+
+        def locate(frame):
+            return prompt.button(frame) if prompt.matches(frame) else None
+
+        # 仅在这次复核期间允许更新帧返回。仍走原有最小化、鼠标、暂停和点击保护。
+        self.confirming_update = True
+        try:
+            point = locate(self.startup.capture())
+            if not point or not self.startup.send_checked(lambda f: locate(f) == point, point):
+                raise FarmStop("更新弹窗或确定按钮复核失败，停止点击。")
+        finally:
+            self.confirming_update = False
+        self.log("状态=Steam 更新，判定依据=更新弹窗和确定按钮连续匹配，动作=已点确定，等待退出和进入大学，最多 10 分钟。")
+        self.step_label = "等待游戏更新及进入大学（最多 10 分钟）"
+        self.set_status(step=self.step_label, state=RUNNING)
+        self.update_until = time.monotonic() + 600
+        self.startup.recovery_deadline = None
+        try:
+            self.wait_updated_game()
+        except FarmStop as error:
+            if self.update_expired():
+                raise FarmStop("Steam 更新等待已满 10 分钟，未能进入大学。") from error
+            raise
+        finally:
+            self.update_until = None
+        self.step_label = "Steam 登录与恢复"
+        self.set_status(step=self.step_label, state=RUNNING)
+        self.startup.recovery_deadline = self.active_time() + 300
+
+    def wait_if_paused(self):
+        if self.update_until is None:
+            return super().wait_if_paused()
+        while self.pause and not self.hard_stop and not self.update_expired():
+            time.sleep(.2)
+        return not self.hard_stop and not self.update_expired()
+
+    def update_expired(self):
+        return self.update_until is not None and time.monotonic() >= self.update_until
+
+    def wait_updated_game(self):
+        old = self.device.proc
+        launched = bound = False
+        loading_logged = False
+        while not self.hard_stop and not self.update_expired():
+            if self.pause:
+                time.sleep(.2)
+                continue
+            if not bound:
+                if old.is_running():
+                    time.sleep(.5)
+                    continue
+                self.current_frame = False
+                target = game_window()
+                if not target:
+                    # 给游戏自行重启留出时间。整个更新过程只允许请求启动一次。
+                    if not launched:
+                        time.sleep(2)
+                        if self.hard_stop or self.pause or self.update_expired():
+                            continue
+                        if not game_window():
+                            self.log("确认旧进程退出，通过 Steam 重新启动一次。")
+                            os.startfile(STEAM_GAME)
+                        launched = True
+                    time.sleep(.5)
+                    continue
+                self.device.bind(target)
+                self.startup.map_verified = False
+                self.minimize_launched_game()
+                bound = True
+                self.log("已连接更新后的 Steam 窗口，等待进入大学。")
+            if not self.device.alive():
+                raise FarmStop("更新后游戏再次退出，停止重复启动。")
+            try:
+                frame = self.startup.capture()
+            except UpdateNeeded:
+                raise FarmStop("更新后再次出现更新提示，停止重复点击。") from None
+            except SteamFrameUnavailable as error:
+                if not self.device.alive() or self.hard_stop or self.update_expired():
+                    raise
+                if not loading_logged:
+                    self.log(f"状态=更新加载，判定依据={error}，动作=等待有效画面，不点击。")
+                    loading_logged = True
+                time.sleep(.5)
+                continue
+            if self.hard_stop or self.update_expired():
+                break
+            point = self.startup.game_login_button(frame)
+            if point and not self.update_expired():
+                if self.startup.send_checked(lambda f: self.startup.game_login_button(f) == point, point):
+                    self.log("已复核并点击进入大学，继续原任务。")
+                    time.sleep(1)
+                    return
+            time.sleep(.5)
+        raise FarmStop("已停止更新。" if self.hard_stop else "Steam 更新等待已满 10 分钟，未能进入大学。")
 
     def _rebind(self):
         # 只在已经绑定过的客户端退出后启动 Steam，不接管加速器。
@@ -299,6 +406,14 @@ class SteamWorker(BattleWorker):
                     self.save_round(False)
                     return "entry"
                 raise FarmStop(f"当前为{phase}，无法核对目标，请返回活动或关卡详情页再启动。")
+            except UpdateNeeded:
+                self.handle_game_update()
+                if owned_battle:
+                    self.save_round(True)
+                # 更新不是一次新的闪退，不重复扣减恢复次数。
+                if not initial:
+                    self.recover_events -= 1
+                reason = "游戏更新完成"
             except InputWaitTimeout:
                 raise
             except FarmStop as error:

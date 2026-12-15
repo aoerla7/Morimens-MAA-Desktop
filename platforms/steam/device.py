@@ -127,6 +127,10 @@ def game_window():
     return found[0] if found else None
 
 
+class SteamFrameUnavailable(FarmStop):
+    """加载期间暂时没有可识别的游戏帧。"""
+
+
 class SteamDevice:
     def __init__(self, log, stopped=lambda: False):
         self.log = log
@@ -527,7 +531,7 @@ class SteamDevice:
             if not user.IsIconic(self.hwnd) and self.accept_frame(frame):
                 return frame
             time.sleep(.3)
-        raise FarmStop(f"无法取得与游戏窗口 {self.size} 一致的画面，请检查游戏窗口或重新开始。")
+        raise SteamFrameUnavailable(f"无法取得与游戏窗口 {self.size} 一致的画面，请检查游戏窗口或重新开始。")
 
     def input_ready(self, stopped):
         if stopped():
