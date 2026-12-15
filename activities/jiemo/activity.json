@@ -1,0 +1,15 @@
+{
+  "id": "jiemo",
+  "name": "星海终焉·劫末战线",
+  "entry": "诸世垂临",
+  "default_drops": 50,
+  "difficulty": "",
+  "has_choice": false,
+  "choice_verified": false,
+  "stages": [
+    {"name": "万千末日归于此", "x": 42},
+    {"name": "过往未来无新事", "x": 475},
+    {"name": "众生前路皆如旧", "x": 906},
+    {"name": null, "x": 1340, "locked": "其余首领的击杀目标均达成后解锁"}
+  ]
+}

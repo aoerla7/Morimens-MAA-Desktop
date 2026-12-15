@@ -1,0 +1,4 @@
+# python -m pip install --target vendor/maa510 --no-deps -r requirements-steam.txt
+# Uses host numpy and psutil. No AgentServer used.
+MaaFw==5.10.0
+StrEnum==0.4.15

@@ -1,0 +1,8 @@
+# Windows x64, CPython 3.14, Tk and Windows OCR supplied by the host
+opencv-python==5.1.0.95
+numpy==2.5.5
+keyboard==0.13.5
+psutil==7.2.2
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
