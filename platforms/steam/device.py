@@ -9,7 +9,7 @@ from pathlib import Path
 import psutil
 import time
 
-from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop
+from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout
 from paths import prepare_maa
 
 

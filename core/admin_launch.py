@@ -7,6 +7,7 @@
 import ctypes
 from ctypes import wintypes as wt
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -208,7 +209,15 @@ def read_task(text):
     }
 
 
+def _clean_path(value):
+    text = str(value or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        text = text[1:-1]
+    return text
+
+
 def _same_path(left, right):
+    left, right = _clean_path(left), _clean_path(right)
     if not left or not right:
         return not left and not right
     return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
@@ -224,22 +233,32 @@ def _same_user(task_user, user):
     return os.environ.get("USERNAME") and left.rsplit("\\", 1)[-1] == os.environ["USERNAME"].lower()
 
 
+def task_mismatch(task, launch, user):
+    """返回任务与当前程序不一致的原因列表；空列表表示匹配。"""
+    if not task:
+        return ["找不到可解析的计划任务"]
+    reasons = []
+    if task["run_level"].lower() != "highestavailable":
+        reasons.append(f"运行级别为 {task['run_level'] or '空'}，应为 HighestAvailable")
+    if task["enabled"].lower() == "false":
+        reasons.append("计划任务已禁用")
+    if task["logon_type"] and task["logon_type"].lower() != "interactivetoken":
+        reasons.append(f"登录类型为 {task['logon_type'] or '空'}，应为 InteractiveToken")
+    if not _same_user(task["user"], user):
+        reasons.append(f"用户为 {task['user'] or '空'}，应为 {user}")
+    if not _same_path(task["command"], launch.command):
+        reasons.append(f"命令为 {task['command']!r}，应为 {launch.command!r}")
+    if task["arguments"].strip() != launch.arguments.strip():
+        reasons.append(f"参数为 {task['arguments']!r}，应为 {launch.arguments!r}")
+    if not _same_path(task["directory"], launch.directory):
+        reasons.append(f"工作目录为 {task['directory']!r}，应为 {launch.directory!r}")
+    return reasons
+
+
 def task_matches(task, launch, user):
     if not task:
         return False
-    if task["run_level"].lower() != "highestavailable":
-        return False
-    if task["enabled"].lower() == "false":
-        return False
-    if task["logon_type"] and task["logon_type"].lower() != "interactivetoken":
-        return False
-    if not _same_user(task["user"], user):
-        return False
-    if not _same_path(task["command"], launch.command):
-        return False
-    if task["arguments"].strip() != launch.arguments.strip():
-        return False
-    return _same_path(task["directory"], launch.directory)
+    return not task_mismatch(task, launch, user)
 
 
 def decode_output(data):
@@ -270,8 +289,20 @@ def query_task(name):
     return decode_output(result.stdout)
 
 
+def task_check(name, launch, user):
+    """查询并核对计划任务，返回 (是否匹配, 失败原因)。"""
+    raw = query_task(name)
+    if not raw:
+        return False, "查询计划任务失败或任务不存在"
+    task = read_task(raw)
+    if not task:
+        return False, "计划任务 XML 无法解析"
+    reasons = task_mismatch(task, launch, user)
+    return (not reasons, "；".join(reasons))
+
+
 def task_valid(name, launch, user):
-    return task_matches(read_task(query_task(name) or ""), launch, user)
+    return task_check(name, launch, user)[0]
 
 
 def _setup_log_path():
@@ -299,6 +330,36 @@ def _recent_setup_log(max_age=180):
         return ""
 
 
+def _result_path():
+    """本次提权辅助进程的结果文件，和 admin_setup.log 同目录。"""
+    return _setup_log_path().with_name("admin_result.json")
+
+
+def _write_result(path, data):
+    try:
+        path = Path(path)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, path)
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _read_result(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _discard_result(path):
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
 def install_task(name, launch, user):
     xml = build_task_xml(launch, user)
     path = None
@@ -309,7 +370,7 @@ def install_task(name, launch, user):
         result = _run([SHELL, "/Create", "/TN", name, "/XML", path, "/F"])
         if result and result.returncode == 0:
             _write_setup_log(f"创建计划任务成功：{name}")
-            return True
+            return True, ""
         if not result:
             detail = "无法运行 schtasks"
         else:
@@ -317,10 +378,10 @@ def install_task(name, launch, user):
                                            decode_output(result.stdout).strip()) if x)
             detail = f"rc={result.returncode} {output}".strip()
         _write_setup_log(f"创建计划任务失败：{name}；{detail}")
-        return False
+        return False, detail
     except OSError as exc:
         _write_setup_log(f"创建计划任务异常：{name}；{exc}")
-        return False
+        return False, str(exc)
     finally:
         if path:
             try:
@@ -334,17 +395,81 @@ def run_task(name):
     return bool(result and result.returncode == 0)
 
 
+class _ShellExecuteInfoW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("fMask", wt.ULONG),
+        ("hwnd", wt.HWND),
+        ("lpVerb", wt.LPCWSTR),
+        ("lpFile", wt.LPCWSTR),
+        ("lpParameters", wt.LPCWSTR),
+        ("lpDirectory", wt.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", ctypes.c_void_p),
+        ("lpIDList", ctypes.c_void_p),
+        ("lpClass", wt.LPCWSTR),
+        ("hkeyClass", ctypes.c_void_p),
+        ("dwHotKey", wt.DWORD),
+        ("hIconOrMonitor", ctypes.c_void_p),
+        ("hProcess", wt.HANDLE),
+    ]
+
+
 def request_install(launch):
-    """以 UAC 提权启动自身创建/更新计划任务；用户取消返回 False。"""
+    """以 UAC 提权启动辅助进程创建/更新计划任务。
+
+    成功返回 (进程句柄, "")，用户取消或无法启动返回 (None, 原因)。
+    调用方等待进程结束后再读取 admin_result.json 确认结果。
+    """
     try:
-        shell32 = ctypes.windll.shell32
-        shell32.ShellExecuteW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_int]
-        shell32.ShellExecuteW.restype = ctypes.c_void_p
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_ShellExecuteInfoW)]
+        shell32.ShellExecuteExW.restype = wt.BOOL
         params = (launch.arguments + " " if launch.arguments else "") + SETUP_FLAG
-        result = shell32.ShellExecuteW(None, "runas", launch.command, params, launch.directory or None, 0)
-        return bool(result and result > 32)
+        info = _ShellExecuteInfoW()
+        info.cbSize = ctypes.sizeof(info)
+        info.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+        info.lpVerb = "runas"
+        info.lpFile = launch.command
+        info.lpParameters = params
+        info.lpDirectory = launch.directory or None
+        info.nShow = 0
+        if not shell32.ShellExecuteExW(ctypes.byref(info)):
+            error = ctypes.get_last_error()
+            if error == 1223:
+                return None, "已取消管理员授权"
+            return None, f"无法弹出管理员确认（错误 {error}）"
+        if not info.hProcess:
+            return None, "未获得管理员任务创建进程"
+        return info.hProcess, ""
+    except Exception as exc:
+        return None, f"无法启动管理员任务创建进程：{exc}"
+
+
+def wait_process(handle, timeout_ms=180000):
+    """等待提权辅助进程结束并关闭句柄，返回退出码；超时或失败返回 None。"""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    kernel.WaitForSingleObject.restype = wt.DWORD
+    kernel.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    kernel.GetExitCodeProcess.restype = wt.BOOL
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    kernel.CloseHandle.restype = wt.BOOL
+    try:
+        waited = kernel.WaitForSingleObject(handle, timeout_ms)
+        code = None
+        if waited == 0:
+            value = wt.DWORD()
+            if kernel.GetExitCodeProcess(handle, ctypes.byref(value)):
+                code = int(value.value)
+        return code
     except Exception:
-        return False
+        return None
+    finally:
+        try:
+            kernel.CloseHandle(handle)
+        except Exception:
+            pass
 
 
 def confirm_setup():
@@ -364,6 +489,9 @@ def ensure_admin(report=None):
     """已提权返回 True；已转交给管理员实例返回 None；无法提权返回 False。
 
     report 为可选回调，接收失败原因，供界面日志排查。
+
+    提权辅助进程负责创建计划任务并写 admin_result.json；这里等待进程结束后读取
+    结果，再核对任务是否指向当前程序。不再用固定 60 秒盲等创建任务。
     """
     def note(text):
         if report is not None:
@@ -377,35 +505,77 @@ def ensure_admin(report=None):
     launch = launch_spec()
     name = task_name(launch=launch)
     user = current_identity()
-    if task_valid(name, launch, user):
+    valid, problem = task_check(name, launch, user)
+    if valid:
         if run_task(name):
             return None
         note("管理员任务已登记，但启动失败")
     if not confirm_setup():
         note("已取消首次管理员确认")
         return False
-    if not request_install(launch):
-        note("管理员授权被取消或无法弹出")
+    result_path = _result_path()
+    _discard_result(result_path)
+    handle, error = request_install(launch)
+    if handle is None:
+        note(error or "管理员授权被取消或无法弹出")
         return False
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        if task_valid(name, launch, user):
-            if run_task(name):
-                return None
-            note("管理员任务已创建，但启动失败")
+    exit_code = wait_process(handle)
+    data = _read_result(result_path)
+    if data is not None and data.get("task") in (None, name):
+        _discard_result(result_path)
+        if not data.get("ok"):
+            detail = str(data.get("error") or "未知错误")
+            note(f"管理员任务创建失败：{detail}")
+            _write_setup_log(f"管理员任务创建失败：{name}；{detail}")
             return False
-        time.sleep(.25)
-    note("等待创建管理员任务超时（60 秒）")
+        valid, problem = task_check(name, launch, user)
+        if not valid:
+            # 计划任务刚登记，给查询一点传播时间。
+            for _ in range(5):
+                time.sleep(0.2)
+                valid, problem = task_check(name, launch, user)
+                if valid:
+                    break
+        if not valid:
+            detail = problem or "任务不匹配"
+            note(f"管理员任务已创建但校验不通过：{detail}")
+            _write_setup_log(f"管理员任务校验不通过：{name}；{detail}")
+            return False
+        if run_task(name):
+            return None
+        note("管理员任务已创建，但启动失败")
+        return False
+    # 结果文件缺失时仍核对系统里是否已经有可用任务。
+    valid, problem = task_check(name, launch, user)
+    if valid:
+        if run_task(name):
+            return None
+        note("管理员任务已登记，但启动失败")
+        return False
+    if exit_code is None:
+        note("等待管理员任务创建进程超时")
+    elif exit_code == 0:
+        note("管理员任务创建进程结束，但未找到结果且任务不存在")
+    else:
+        note(f"管理员任务创建失败（退出码 {exit_code}）")
     detail = _recent_setup_log()
     if detail:
         note(detail)
+    if problem:
+        note(problem)
     return False
 
 
 def install_from_cli():
-    """提权后的辅助进程：只登记计划任务，随后退出。"""
+    """提权后的辅助进程：登记计划任务、写入结果文件，随后退出。"""
     launch = launch_spec()
     name = task_name(launch=launch)
-    ok = install_task(name, launch, current_identity())
-    _write_setup_log(f"管理员任务登记{'成功' if ok else '失败'}：{name}")
+    user = current_identity()
+    try:
+        ok, error = install_task(name, launch, user)
+    except Exception as exc:
+        ok, error = False, str(exc)
+    _write_result(_result_path(), {"task": name, "ok": bool(ok), "error": error})
+    detail = f"；{error}" if error else ""
+    _write_setup_log(f"管理员任务登记{'成功' if ok else '失败'}：{name}{detail}")
     return 0 if ok else 1

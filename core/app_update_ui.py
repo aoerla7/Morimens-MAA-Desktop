@@ -81,7 +81,7 @@ class UpdateReminder:
         app = self.app
         root = app.root
         return (not (app.worker_thread and app.worker_thread.is_alive())
-                and not app.resource_busy and not app.choosing_mumu
+                and not app.resource_busy
                 and self.dialog is None and root.state() in ("normal", "zoomed")
                 and root.grab_current() is None and _window_enabled(root))
 

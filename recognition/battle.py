@@ -88,19 +88,14 @@ class UpdatePrompt:
 
 
 class BattleRecognition:
-    allow_bars = False
-
     def normalize_frame(self, frame):
         self.last_frame, self.current_frame = frame, True
-        view = FrameView.from_image(frame, (REF_W, REF_H), allow_portrait=True, allow_bars=self.allow_bars)
+        view = FrameView.from_image(frame, (REF_W, REF_H), allow_bars=True)
         if view != self.frame_view:
             self.log(f"{self.mode}画面 {view.width}×{view.height}，自动换算识别和操作坐标。")
         self.frame_view = view
         self.frame_size, self.scale = (view.ref_width, view.ref_height), 1.0
         return view.image(frame)
-
-    mumu_frame = normalize_frame  # 旧回放入口
-    allow_clipped_auto = False
 
     def _log_clipped(self):
         if not self.clipped_logged:
@@ -114,7 +109,7 @@ class BattleRecognition:
         if screen is None:
             screen = self._shot()
         rect, score = _find_in_area(screen, name, self._tpl(name, self.scale),
-                                    clipped=self._log_clipped if self.allow_clipped_auto else None)
+                                    clipped=self._log_clipped)
         if rect is not None and score >= conf:
             return rect, screen
         if name == "s5_auto":

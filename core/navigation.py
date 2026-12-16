@@ -26,21 +26,18 @@ FARM_PAGES = {
 
 
 class Navigation:
-    def __init__(self, device, log, ready=None, can_click=None, *, activity=TULU, stage=2,
-                 recognize_farm=None):
+    def __init__(self, device, log, *, ready, recognize_farm, activity=TULU, stage=2):
         if not 1 <= stage <= len(activity.stages):
             raise FarmStop("当前活动没有所选关卡。")
         self.device = device
         self.log = log
         self.ready = ready
-        self.can_click = can_click
         self.templates = {}
         self.update_prompt = UpdatePrompt()
         self.last_frame = None
         self.last_raw_frame = None
         self.frame_view = None
-        self.frame_connection_revision = None
-        self.state = "安卓桌面"
+        self.state = "等待客户端画面"
         self.activity = activity
         self.pages = None
         if activity.name in PACKS:
@@ -58,19 +55,11 @@ class Navigation:
         self.stage = stage
         self.target = self.activity.target_name(stage)
 
-    def locate(self, frame, name, area=None, *, low_resolution=False, scale=1.0):
+    def locate(self, frame, name, area=None, *, low_resolution=False):
         if name not in self.templates:
             path = MODE_TEMPLATES / f"startup_{name}.png"
             self.templates[name] = FarmWorker._imread(path)
         template = self.templates[name]
-        if scale != 1.0:
-            key = (name, scale)
-            if key not in self.templates:
-                self.templates[key] = cv2.resize(
-                    template, None, fx=scale, fy=scale,
-                    interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR,
-                )
-            template = self.templates[key]
         left = top = 0
         if area is not None:
             left, top, right, bottom = area
@@ -81,7 +70,7 @@ class Navigation:
         scores = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
         if score < MATCH_THRESHOLD and low_resolution:
-            key = (name, scale, "720p")
+            key = (name, "720p")
             if key not in self.templates:
                 # 模拟 720p 截图缩放回模板尺寸时丢失的细节，保留原匹配阈值。
                 small = cv2.resize(template, (round(width * 2 / 3), round(height * 2 / 3)),
@@ -243,9 +232,6 @@ class Navigation:
             return "活动页"
         return None
 
-    def fallback_recognizer(self):
-        raise FarmStop("未提供战斗识别方法，停止选关。")
-
     def game_screen(self, frame, *, update_detected=None):
         if update_detected is None:
             update_detected = self.update_prompt.matches(frame)
@@ -266,8 +252,6 @@ class Navigation:
         if dialog:
             return FARM_PAGES[dialog[0]]
         if frame.shape[:2] == (REF_H, REF_W):
-            if self.recognize_farm is None:
-                self.recognize_farm = self.fallback_recognizer()
             state, _ = self.recognize_farm(frame)
             if state.startswith("battle_"):
                 return "战斗中"

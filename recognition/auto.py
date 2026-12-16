@@ -98,7 +98,7 @@ def faded_auto(screen, base):
 
     雪地和白雾会让背景亮进按钮里，灰度互相关整体失真，但 AU、TO 和整行
     轮廓还在。只查未裁切按钮所在的小区域，位置和整块模板对不上就不认，
-    亮灭仍由 auto_state 判断。Steam 与模拟器两个后端都走这里。
+    亮灭仍由 auto_state 判断。Steam 版与台服版共用。
     """
     if screen.shape[:2] != (1080, 1920):
         return None

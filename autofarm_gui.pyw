@@ -20,8 +20,6 @@ import keyboard
 from farm_core import ROOT, FINISHED, ABORTED
 from hotkeys import (ACTIONS, ACTION_LABEL, DEFAULT_HOTKEYS, HotkeyManager,
                      normalize, pretty)
-from mumu_farm import (MUMU_REGULAR, MUMU_CUSTOM, MUMU_MODES, MuMuFarmWorker,
-                       find_mumu_root, validate_mumu_root)
 from core.catalog import ACTIVITIES, CATALOG, PACKS, PACK_ERRORS, verify_selection
 from core.app_update_ui import UpdateReminder
 from core.app_version import APP_VERSION, version_key
@@ -35,23 +33,30 @@ from platforms.steam.device import CLIENT_STEAM, CLIENT_TW
 
 CONFIG = ROOT / "config.json"
 DEFAULT_RUNS = 100
-DEFAULT_MODE = MUMU_REGULAR
-AVAILABLE_MODES = (*MUMU_MODES, STEAM_REGULAR, STEAM_CUSTOM)
+DEFAULT_MODE = STEAM_REGULAR
+AVAILABLE_MODES = (STEAM_REGULAR, STEAM_CUSTOM)
+LEGACY_EMULATOR_MODES = {
+    "常规活动（模拟器后台）": STEAM_REGULAR,
+    "自定义活动（模拟器后台）": STEAM_CUSTOM,
+    "常规活动（模拟器点击）": STEAM_REGULAR,
+    "自定义活动（模拟器点击）": STEAM_CUSTOM,
+    "周年活动（模拟器）": STEAM_REGULAR,
+    "角色活动（模拟器）": STEAM_REGULAR,
+    "MuMu 后台（七步）": STEAM_REGULAR,
+    "角色活动（后台挂机）": STEAM_REGULAR,
+    "自定义刷本（模拟器）": STEAM_CUSTOM,
+    "向未竟之国·单轮（模拟器）": STEAM_CUSTOM,
+    "自定义选关（模拟器）": STEAM_CUSTOM,
+}
+SAVED_MODES = {STEAM_REGULAR: "常规活动（客户端后台）", STEAM_CUSTOM: "自定义活动（客户端后台）"}
 OLD_MODE_NAMES = {
+    **LEGACY_EMULATOR_MODES,
+    **{saved: mode for mode, saved in SAVED_MODES.items()},
     "常规活动（Steam后台）": STEAM_REGULAR,
     "自定义活动（Steam后台）": STEAM_CUSTOM,
-    "常规活动（模拟器点击）": MUMU_REGULAR,
-    "自定义活动（模拟器点击）": MUMU_CUSTOM,
     "常规活动（主屏幕点击）": STEAM_REGULAR,
     "周年活动": STEAM_REGULAR,
     "角色活动": STEAM_REGULAR,
-    "周年活动（模拟器）": MUMU_REGULAR,
-    "角色活动（模拟器）": MUMU_REGULAR,
-    "MuMu 后台（七步）": MUMU_REGULAR,
-    "角色活动（后台挂机）": MUMU_REGULAR,
-    "自定义刷本（模拟器）": MUMU_CUSTOM,
-    "向未竟之国·单轮（模拟器）": MUMU_CUSTOM,
-    "自定义选关（模拟器）": MUMU_CUSTOM,
 }
 
 CLIENT_CHOICES = (("自动", "auto"), ("Steam 版", CLIENT_STEAM), ("台服版", CLIENT_TW))
@@ -231,7 +236,16 @@ def load_client_mode(data=None):
     """读取客户端版本选择：auto / steam / tw，无效或缺失回退自动。"""
     source = read_config() if data is None else data
     mode = source.get("client_mode", "auto") if isinstance(source, dict) else "auto"
-    return mode if mode in CLIENT_MODE_LABELS else "auto"
+    return mode if isinstance(mode, str) and mode in CLIENT_MODE_LABELS else "auto"
+
+
+def needs_client_confirmation(data):
+    mode = data.get("mode")
+    if data.get("confirm_client") is True:
+        return True
+    if isinstance(mode, str) and (mode in OLD_MODE_NAMES or mode in AVAILABLE_MODES):
+        return mode in LEGACY_EMULATOR_MODES
+    return bool(data.get("mumu_root"))
 
 
 def load_config():
@@ -259,15 +273,18 @@ def load_config():
         return DEFAULT_RUNS, DEFAULT_MODE, dict(DEFAULT_HOTKEYS)
 
 
-def save_config(runs, mode, hotkeys=None, *, mumu_root=None, client=None, client_mode=None):
+def save_config(runs, mode, hotkeys=None, *, client=None, client_mode=None, client_confirmed=False):
     """写配置。hotkeys 为 None 时保留文件里已有的（避免只改次数时把快捷键抹掉）"""
     data = read_config()
+    if not client_confirmed and needs_client_confirmation(data):
+        data["confirm_client"] = True
+    else:
+        data.pop("confirm_client", None)
+    data.pop("mumu_root", None)
     data["last_runs"] = int(runs)
-    data["mode"] = mode
+    data["mode"] = SAVED_MODES.get(mode, mode)
     if hotkeys is not None:
         data["hotkeys"] = {a: normalize(hotkeys.get(a, "")) for a, _ in ACTIONS}
-    if mumu_root is not None:
-        data["mumu_root"] = str(mumu_root)
     if client is not None:
         data["client"] = str(client)
     if client_mode is not None:
@@ -290,7 +307,7 @@ class App:
 
         self.worker = None
         self.worker_thread = None
-        self.choosing_mumu = False
+        self._client_confirmation_open = False
         self._shown_notice = False
         self._finished_handled = False
         self.log_q = queue.Queue()
@@ -619,7 +636,7 @@ class App:
             return None
         if body.startswith(("画面=", "等待 AUTO 亮起，", "战斗画面被游戏放大裁切，",
                             "已清理 ", "客户端接手位置=", "接手位置=",
-                            "MaaFramework 已连接")) or re.match(r"MuMu 实例 [0-9]+，ADB ", body):
+                            "MaaFramework 已连接")):
             return None
         if re.match(r"已确认 [a-z0-9_]+ → [a-z0-9_]+$", body) or " 从当前画面开始，目标 " in body:
             return None
@@ -692,29 +709,22 @@ class App:
         canvas.create_text(size / 2, size / 2, text=f"{fraction:.0%}", fill=c["fg"], font=(self.font_family, 16, "bold"))
 
     # ---------- 界面回调 ----------
-    def choose_mumu_root(self):
-        root = find_mumu_root(read_config().get("mumu_root"))
-        if root:
-            return root
-        self.choosing_mumu = True
+    def confirm_migrated_client(self, client_mode):
+        self._client_confirmation_open = True
         try:
-            while True:
-                folder = filedialog.askdirectory(parent=self.root, mustexist=True,
-                                                  title="选择 MuMu 安装目录（包含 nx_main）")
-                if not folder:
-                    return None
-                root = validate_mumu_root(folder)
-                if root:
-                    return root
-                messagebox.showwarning("未找到 MuMu 管理工具",
-                                       "请选包含 nx_main 的 MuMu 安装目录。"
-                                       "nx_main 内应有 adb.exe 和 MuMuManager.exe。",
-                                       parent=self.root)
+            if client_mode == "auto":
+                messagebox.showinfo("确认客户端版本",
+                                    "原配置使用模拟器。请在「客户端版本」中选 Steam 版或台服版，再开始任务。",
+                                    parent=self.root)
+                return False
+            return messagebox.askyesno("确认客户端版本",
+                                       f"原配置使用模拟器。确认用{CLIENT_MODE_LABELS[client_mode]}开始任务？",
+                                       parent=self.root, default="no")
         finally:
-            self.choosing_mumu = False
+            self._client_confirmation_open = False
 
     def on_resources(self):
-        if self.resource_busy or self.selftesting or self.choosing_mumu:
+        if self.resource_busy or self.selftesting or self._client_confirmation_open:
             return
         if self.restart_required:
             messagebox.showinfo("资源管理", "请重启控制台使资源生效。", parent=self.root)
@@ -784,7 +794,7 @@ class App:
         except ValueError as exc:
             self._log(str(exc))
             return
-        if self.choosing_mumu:
+        if self._client_confirmation_open:
             return
         if self.worker_thread and self.worker_thread.is_alive():
             return
@@ -799,7 +809,7 @@ class App:
         except ValueError:
             self._log("次数必须是正整数！")
             return
-        if mode in (MUMU_CUSTOM, STEAM_CUSTOM):
+        if mode == STEAM_CUSTOM:
             activity = ACTIVITIES.get(self.activity_var.get())
             stage = self.stage_box.current() + 1
             try:
@@ -807,42 +817,31 @@ class App:
             except FarmStop as error:
                 self._log(str(error))
                 return
-        mumu_root = self.choose_mumu_root() if mode in MUMU_MODES else None
-        if mode in MUMU_MODES and mumu_root is None:
-            self._log("未选择 MuMu 安装目录，刷本未启动。")
-            return
         client_mode = self.client_mode_value()
-        config_saved = save_config(total, mode, self.hotkeys, mumu_root=mumu_root, client_mode=client_mode)
+        migrated = needs_client_confirmation(read_config())
+        if migrated and not self.confirm_migrated_client(client_mode):
+            return
+        save_config(total, mode, self.hotkeys, client_mode=client_mode, client_confirmed=migrated)
         self.log_q = queue.Queue()
         self._timing = Timing()
         self._announced_round = None
         self._mouse_wait = False
         self._shown_notice = False
         self._finished_handled = False
-        if mumu_root is not None and not config_saved:
-            self._log("无法保存 MuMu 安装目录，本次仍可启动。")
         try:
-            if mode in (STEAM_REGULAR, STEAM_CUSTOM):
-                custom = mode == STEAM_CUSTOM
-                self.worker = SteamWorker(total, self._log, self._status, mode=mode,
-                                          activity=activity if custom else None, stage=stage if custom else 1,
-                                          client=read_config().get("client"), client_mode=client_mode)
-                instruction = (f"客户端 · {activity.name} · {activity.target_name(stage)}，目标 {total} 次"
-                               if custom else "从已选关卡编队或战斗中接手")
-            elif mode == MUMU_CUSTOM:
-                self.worker = MuMuFarmWorker(total, self._log, self._status, mode=mode,
-                                             activity=activity, stage=stage, mumu_root=mumu_root)
-                instruction = f"{activity.name} · {activity.target_name(stage)}，目标 {total} 次"
-            elif mode == MUMU_REGULAR:
-                self.worker = MuMuFarmWorker(total, self._log, self._status, mode=mode, mumu_root=mumu_root)
-                instruction = "使用 MuMu 游戏画面和点击"
+            custom = mode == STEAM_CUSTOM
+            self.worker = SteamWorker(total, self._log, self._status, mode=mode,
+                                      activity=activity if custom else None, stage=stage if custom else 1,
+                                      client=read_config().get("client"), client_mode=client_mode)
+            instruction = (f"客户端 · {activity.name} · {activity.target_name(stage)}，目标 {total} 次"
+                           if custom else "从已选关卡编队或战斗中接手")
         except (RuntimeError, OSError) as error:
             self._log(f"启动失败：{error}")
             return
         self.worker.review_notice = self.review_notice
         self._apply_status({"state": "运行中", "done": 0, "total": total, "step": "正在启动"})
         self._set_buttons(running=True)
-        if mode in (MUMU_CUSTOM, STEAM_CUSTOM):
+        if mode == STEAM_CUSTOM:
             self._log(instruction)
         else:
             self._log(f"模式「{mode}」，目标 {total} 次，{instruction}")
@@ -897,16 +896,10 @@ class App:
     def _refresh_hotkey_ui(self):
         parts = [f"{ACTION_LABEL[a]}={pretty(self.hotkeys.get(a, ''))}" for a, _ in ACTIONS]
         self.hk_summary.set("　".join(parts))
-        hard = pretty(self.hotkeys.get("hard", ""))
-        if self.mode_var.get() in (STEAM_REGULAR, STEAM_CUSTOM):
-            start = "自动登录选关" if self.mode_var.get() == STEAM_CUSTOM else "请先手动选关进入编队"
-            choice = self.client_var.get() if hasattr(self, "client_var") else "自动"
-            policy = "自动识别 Steam / 台服" if choice == "自动" else f"固定使用{choice}"
-            self.tip_var.set(f"客户端 · {start}\n最小化运行，打开暂停。\n{policy}；未安装 biubiu 时直接启动。\n窗口支持 720P / 1080P。")
-        elif self.mode_var.get() == MUMU_CUSTOM:
-            self.tip_var.set(f"选活动、关卡和次数，成功结算计数，刷满后自动停止。停止键 {hard}。")
-        else:
-            self.tip_var.set("请在游戏里进入目标关卡的编队界面，确认出战阵容后启动。")
+        start = "自动登录选关" if self.mode_var.get() == STEAM_CUSTOM else "请先手动选关进入编队"
+        choice = self.client_var.get()
+        policy = "自动识别 Steam / 台服" if choice == "自动" else f"固定使用{choice}"
+        self.tip_var.set(f"客户端 · {start}\n最小化运行，打开暂停。\n{policy}；未安装 biubiu 时直接启动。\n窗口支持 720P / 1080P。")
 
     def on_hotkeys(self):
         if self._capture_win is not None:
@@ -1066,7 +1059,7 @@ class App:
     def on_mode_change(self, _event=None):
         self.refresh_target_controls()
         mode = self.mode_var.get()
-        if mode in (MUMU_CUSTOM, STEAM_CUSTOM):
+        if mode == STEAM_CUSTOM:
             self._refresh_hotkey_ui()
             self._log("请选择活动、关卡和刷本次数。" if ACTIVITIES else "暂无开放活动，可切换到常规模式。")
             return
@@ -1089,7 +1082,7 @@ class App:
         self.stage_box.set("")
 
     def refresh_target_controls(self):
-        if self.mode_var.get() in (MUMU_CUSTOM, STEAM_CUSTOM):
+        if self.mode_var.get() == STEAM_CUSTOM:
             self.target_row.pack(fill="x", before=self.runs_frame)
         else:
             self.target_row.pack_forget()
@@ -1127,7 +1120,7 @@ class App:
 
     # ---------- 辅助 ----------
     def _set_buttons(self, running):
-        empty = not ACTIVITIES and self.mode_var.get() in (MUMU_CUSTOM, STEAM_CUSTOM)
+        empty = not ACTIVITIES and self.mode_var.get() == STEAM_CUSTOM
         self.btn_start.config(state="disabled" if running or empty else "normal")
         self.btn_pause.config(state="normal" if running else "disabled", text="暂停")
         self.btn_hard.config(state="normal" if running else "disabled")
@@ -1370,16 +1363,16 @@ def selftest():
         for mode in AVAILABLE_MODES:
             app.mode_var.set(mode)
             app.on_mode_change()
-            custom = mode in (MUMU_CUSTOM, STEAM_CUSTOM)
-            worker_cls = MuMuFarmWorker if mode in MUMU_MODES else SteamWorker
+            custom = mode == STEAM_CUSTOM
             for activity in CATALOG.by_id.values() if custom else (None,):
                 if activity and activity.name in ACTIVITIES:
                     app.activity_var.set(activity.name)
                     app.choose_activity()
                     if len(app.stage_box["values"]) != len(activity.stages):
                         raise RuntimeError(f"{activity.name} 关卡列表异常")
-                worker = worker_cls(1, print, lambda _: None, mode=mode, activity=activity, stage=1)
-                if isinstance(worker, SteamWorker):
+                for client in (CLIENT_STEAM, CLIENT_TW):
+                    worker = SteamWorker(1, print, lambda _: None, mode=mode, activity=activity,
+                                         stage=1, client_mode=client)
                     startup = SteamStartup(worker)
                     if startup.pages and "--check-jiemo" in sys.argv and activity.template_prefix == "jiemo_":
                         check_jiemo(startup, worker)

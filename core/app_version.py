@@ -2,7 +2,7 @@
 from datetime import date
 import re
 
-APP_VERSION = "2026.12.15.05"
+APP_VERSION = "2026.12.16.01"
 
 
 def version_key(version):

@@ -14,7 +14,7 @@ import numpy as np
 import psutil
 
 from farm_core import FarmWorker
-from core.errors import MuMuStop
+from core.errors import FarmStop
 
 user = ctypes.windll.user32
 INSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\biubiu"
@@ -71,9 +71,9 @@ if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'CN="?Guang
                                 env=dict(os.environ, BIUBIU_CANDIDATE=str(exe or "")),
                                 capture_output=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise MuMuStop("无法检查 biubiu 安装信息。") from error
+        raise FarmStop("无法检查 biubiu 安装信息。") from error
     if result.returncode:
-        raise MuMuStop("未能确认 biubiu 安装路径或发布者，未启动。")
+        raise FarmStop("未能确认 biubiu 安装路径或发布者，未启动。")
     path = result.stdout.decode("utf-8-sig").strip()
     return Path(path) if path else None
 
@@ -102,7 +102,7 @@ def main_window(exe):
 
     user.EnumWindows(visit, 0)
     if len(handles) > 1:
-        raise MuMuStop("发现多个 biubiu 窗口，无法确定目标。")
+        raise FarmStop("发现多个 biubiu 窗口，无法确定目标。")
     return handles[0] if handles else None
 
 
@@ -178,35 +178,35 @@ class Booster:
             with path.open(encoding="utf-8-sig") as f:
                 config.read_file(f)
         except (OSError, UnicodeError, configparser.Error) as error:
-            raise MuMuStop("无法核对 biubiu 自动启动设置，未点击加速。") from error
+            raise FarmStop("无法核对 biubiu 自动启动设置，未点击加速。") from error
         if config.get("11004651", "AUTO_LAUNCH_AFTER_ACC", fallback=None) != "0":
-            raise MuMuStop("未确认 biubiu 的加速后自动启动已关闭，避免误开其他客户端，已停止。")
+            raise FarmStop("未确认 biubiu 的加速后自动启动已关闭，避免误开其他客户端，已停止。")
 
     def click(self, point, frame):
         x, y = point
         pos = round(x * frame.shape[1] / 1364) | (round(y * frame.shape[0] / 840) << 16)
         if self.worker.hard_stop or self.worker.pause or main_window(self.exe) != self.hwnd:
-            raise MuMuStop("biubiu 操作已中断。")
+            raise FarmStop("biubiu 操作已中断。")
         user.PostMessageW(self.hwnd, 0x200, 0, pos)
         time.sleep(.1)
         if (self.worker.hard_stop or self.worker.pause or not user.IsWindowVisible(self.hwnd)
                 or user.IsIconic(self.hwnd) or not user.PostMessageW(self.hwnd, 0x201, 1, pos)):
-            raise MuMuStop("未向 biubiu 发送点击。")
+            raise FarmStop("未向 biubiu 发送点击。")
         time.sleep(.1)
         if not user.PostMessageW(self.hwnd, 0x202, 0, pos):
-            raise MuMuStop("biubiu 未接收完整点击。")
+            raise FarmStop("biubiu 未接收完整点击。")
 
     def ensure(self):
         w = self.worker
         h = main_window(self.exe)
         if w.hard_stop or not w.wait_if_paused():
-            raise MuMuStop("已停止启动。")
+            raise FarmStop("已停止启动。")
         if not h or not user.IsWindowVisible(h) or user.IsIconic(h):
             # 托盘状态直接 ShowWindow 可能只显示旧画面，使用客户端自身的单实例唤醒。
             try:
                 subprocess.Popen([str(self.exe)], cwd=str(self.exe.parent))
             except OSError as error:
-                raise MuMuStop(f"无法启动 biubiu：{error}") from error
+                raise FarmStop(f"无法启动 biubiu：{error}") from error
         deadline = time.monotonic() + 55
         previous = None
         clicked = set()
@@ -236,7 +236,7 @@ class Booster:
             self.click(point, frame)
             clicked.add(action)
             previous = None
-        raise MuMuStop("未确认 biubiu 加速成功，请检查登录、游戏列表或加速提示。未启动游戏。")
+        raise FarmStop("未确认 biubiu 加速成功，请检查登录、游戏列表或加速提示。未启动游戏。")
 
     def minimize(self):
         h = self.hwnd

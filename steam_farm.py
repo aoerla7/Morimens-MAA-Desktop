@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import time
 from core.battle import BattleWorker
-from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, MuMuStop, UpdateNeeded
+from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, UpdateNeeded
 from farm_core import RUNNING
 from platforms.steam.device import (CLIENT_NAMES, CLIENT_STEAM, CLIENT_TW, SteamDevice,
                                     SteamFrameUnavailable, client_kind, find_tw_client,
@@ -13,8 +13,8 @@ from platforms.steam.startup import SteamStartup
 from steam_biubiu import Booster, find_biubiu
 
 
-STEAM_REGULAR = "常规活动（客户端后台）"
-STEAM_CUSTOM = "自定义活动（客户端后台）"
+STEAM_REGULAR = "常规活动"
+STEAM_CUSTOM = "自定义活动"
 
 STEAM_GAME = "steam://rungameid/3052450"
 
@@ -22,8 +22,6 @@ STEAM_GAME = "steam://rungameid/3052450"
 class SteamWorker(BattleWorker):
     update_attempted = False
     update_until = None
-    allow_bars = True
-    allow_clipped_auto = True
     adopt_regular_battle = True
     # 只有这些操作可在同一画面稳定不变时重试。AUTO 必须再次识别为关闭。
     retryable_steps = {"s1_zhuzhan", "s3_shangchang", "assist_close", "s6_wancheng", "battle_off"}
@@ -75,7 +73,7 @@ class SteamWorker(BattleWorker):
         if mode not in (STEAM_REGULAR, STEAM_CUSTOM) or (mode == STEAM_CUSTOM and activity is None):
             raise FarmStop("请先选择客户端后台模式和对应活动。")
         super().__init__(total_runs, log_cb, status_cb,
-                         mode=mode, custom=mode == STEAM_CUSTOM, source="steam",
+                         mode=mode, custom=mode == STEAM_CUSTOM,
                          activity=activity, stage=stage)
         self.viewing_seconds = self.mouse_seconds = 0.0
         self.mouse_since = None
@@ -253,7 +251,7 @@ class SteamWorker(BattleWorker):
         raise FarmStop("无法读取启动阶段的游戏窗口画面。")
 
     def loop(self):
-        # 只改变工作线程的 DPI 上下文，控制台与模拟器保持原状。
+        # 仅在工作线程切换 DPI 上下文。
         set_dpi = user.SetThreadDpiAwarenessContext
         set_dpi.restype = ctypes.c_void_p
         previous = set_dpi(ctypes.c_void_p(-4))

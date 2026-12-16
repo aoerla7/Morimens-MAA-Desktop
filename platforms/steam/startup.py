@@ -4,18 +4,29 @@ from core.errors import ActionInterrupted, FarmStop
 from core.navigation import MATCH_THRESHOLD, Navigation, TULU
 from farm_core import FarmWorker
 from paths import STEAM_TEMPLATES as TEMPLATES
-
+from platforms.steam.device import CLIENT_STEAM, CLIENT_TW
 
 
 # 主界面两个常驻按钮：密境课室、弥萨格商店。1080P 原生截图比 720P 采样的模板更锐利，
 # 直接匹配密境课室只有 0.927，双方轻度模糊后复核，并要求两个按钮同时命中。
 LOBBY_AREA = (1300, 820, 1560, 960)
 SHOP_AREA = (1570, 800, 1870, 970)
+# 登录页右栏：Steam 版只有 公告、修复 两项；台服版有 公告、协议、修复、客服、用户中心、
+# 设置、退出 七项，修复排第三、位置更低，不能沿用 Steam 版的搜索区域和图标坐标。
+LOGIN_NOTICE_AREA = (1800, 70, 1920, 225)
+LOGIN_REPAIR_AREA = (1800, 210, 1920, 360)
+TW_LOGIN_REPAIR_AREA = (1800, 350, 1920, 480)
+LOGIN_ENTER_AREA = (790, 890, 1128, 1004)
+LOGIN_ICON_TOPS = {
+    CLIENT_STEAM: (("login_notice", 33, 29, 132), ("login_repair", 39, 26, 263)),
+    CLIENT_TW: (("login_notice", 33, 29, 132), ("login_repair", 39, 26, 398)),
+}
+LOGIN_COLUMN_HEIGHT = {CLIENT_STEAM: 360, CLIENT_TW: 480}
 
 
 class SteamStartup(Navigation):
     def prepare_entry(self, start):
-        if start in ("安卓桌面", "biubiu 加速页", "游戏登录页"):
+        if start == "游戏登录页":
             raise FarmStop("客户端尚未进入游戏主界面。")
         return start
 
@@ -42,8 +53,8 @@ class SteamStartup(Navigation):
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
         return score, (left + x + template.shape[1] // 2, top + y + template.shape[0] // 2)
 
-    def locate(self, frame, name, area=None, *, low_resolution=True, scale=1.0):
-        point = super().locate(frame, name, area, low_resolution=low_resolution, scale=scale)
+    def locate(self, frame, name, area=None, *, low_resolution=True):
+        point = super().locate(frame, name, area, low_resolution=low_resolution)
         if name != "lobby":
             return point
         native = self.device.size == (1920, 1080)
@@ -131,37 +142,46 @@ class SteamStartup(Navigation):
         # 截图已绑定特定 Steam 窗口，不要求它成为桌面前台。
         return self.device.alive()
 
+    def _login_layout(self):
+        # 每次识别时读取当前客户端版本：重连后 worker.client 可能已更新。
+        return CLIENT_TW if self.worker.client == CLIENT_TW else CLIENT_STEAM
+
     def game_login_button(self, frame):
         point = self._match_login_button(frame)
         if point is not None or self.device.size != (1920, 1080):
             return point
         # 按原 Steam 模板的 720p 采样方式复核右栏。只取图标中心，避开动态背景。
-        strip = cv2.resize(frame[:360, 1800:], (80, 240), interpolation=cv2.INTER_AREA)
-        strip = cv2.cvtColor(cv2.resize(strip, (120, 360)), cv2.COLOR_BGR2GRAY)
-        for name, x, y, top in (("login_notice", 33, 29, 132), ("login_repair", 39, 26, 263)):
+        layout = self._login_layout()
+        height = LOGIN_COLUMN_HEIGHT[layout]
+        strip = cv2.resize(frame[:height, 1800:], (80, height * 2 // 3), interpolation=cv2.INTER_AREA)
+        strip = cv2.cvtColor(cv2.resize(strip, (120, height)), cv2.COLOR_BGR2GRAY)
+        for name, x, y, top in LOGIN_ICON_TOPS[layout]:
             icon = self.templates[name][y-18:y+18, x-18:x+18]
             gray = cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY)
             scores = cv2.matchTemplate(strip[top-30:top+30, 28:88], gray, cv2.TM_CCOEFF_NORMED)
             if cv2.minMaxLoc(scores)[1] < MATCH_THRESHOLD:
                 return None
-        point = self.locate(frame, "enter_university", (790, 890, 1128, 1004))
+        point = self.locate(frame, "enter_university", LOGIN_ENTER_AREA)
         if point is not None:
             return point
         label = cv2.cvtColor(self.templates["enter_university"][6:-6, 14:-14], cv2.COLOR_BGR2GRAY)
-        area = cv2.cvtColor(frame[890:1004, 790:1128], cv2.COLOR_BGR2GRAY)
+        left, top, right, bottom = LOGIN_ENTER_AREA
+        area = cv2.cvtColor(frame[top:bottom, left:right], cv2.COLOR_BGR2GRAY)
         scores = cv2.matchTemplate(area, label, cv2.TM_CCOEFF_NORMED)
         _, score, _, (x, y) = cv2.minMaxLoc(scores)
         if score >= MATCH_THRESHOLD:
-            return 790 + x + label.shape[1] // 2, 890 + y + label.shape[0] // 2
+            return left + x + label.shape[1] // 2, top + y + label.shape[0] // 2
 
     def _match_login_button(self, frame):
         # 登录页背景随动画明暗变化，保留原模板，并用不含大块背景的图标复核。
         def find(name, compact, area):
             return self.locate(frame, name, area) or self.locate(frame, compact, area)
 
-        if (find("login_notice", "login_notice_tight", (1800, 70, 1920, 225))
-                and find("login_repair", "login_repair_tight", (1800, 210, 1920, 360))):
-            return find("enter_university", "login_enter_tight", (790, 890, 1128, 1004))
+        layout = self._login_layout()
+        repair_area = TW_LOGIN_REPAIR_AREA if layout == CLIENT_TW else LOGIN_REPAIR_AREA
+        if (find("login_notice", "login_notice_tight", LOGIN_NOTICE_AREA)
+                and find("login_repair", "login_repair_tight", repair_area)):
+            return find("enter_university", "login_enter_tight", LOGIN_ENTER_AREA)
         return None
 
     def web_button(self, frame):

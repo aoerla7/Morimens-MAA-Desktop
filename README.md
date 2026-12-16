@@ -1,17 +1,14 @@
 # 忘却前夜maa小助手
 
-Windows 桌面工具，支持 Steam 版、台服独立客户端和 MuMu 模拟器。小助手通过画面识别辅助选关、开启游戏内置 AUTO 和重复挑战。项目由玩家独立维护，与游戏官方无隶属关系。
+[公开源码和下载](https://github.com/aoerla7/Morimens-MAA-Desktop) · [正式版更新](CHANGELOG.md) · [使用须知](DISCLAIMER.md)。本仓库保留私有开发历史。正式版资源从 stable 渠道更新，测试资源需从私有发布页下载并手动导入。
 
-[下载正式版](https://github.com/aoerla7/Morimens-MAA-Desktop/releases/latest) · [提交反馈](https://github.com/aoerla7/Morimens-MAA-Desktop/issues/new/choose) · [更新记录](CHANGELOG.md) · [使用须知](DISCLAIMER.md) · [第三方组件](THIRD_PARTY.md)
+Windows 桌面控制台，支持 Steam 版和台服版客户端后台（可选自动 / Steam 版 / 台服版），提供常规、自定义两种模式，战斗使用游戏内 AUTO。新版不再支持 MuMu 模拟器。
 
-## 第一次使用
+**维护交接**　先看[当前状态](docs/CURRENT.md)和[2026-12-14 工程基准](docs/BASELINE.md)。本机两个历史 ZIP 都早于该基准，请勿用于更新或回退。
 
-1. 下载 **Morimens-MAA-Desktop-20261215-05.zip**，完整解压到你管理的可写目录。保留同目录的 activities 和 models。首次使用无需另装资源包。请先看程序旁的[使用说明](使用说明.txt)。
-2. 打开「忘却前夜maa小助手.exe」，核对来源后按提示授予权限。阅读使用须知，可关闭启动时检查资源更新。
-3. 在「任务设置」中选择客户端版本。Steam 版和台服版使用 1280×720 或 1920×1080 窗口，MuMu 使用 1920×1080。常规模式先手动选关到编队页，自定义模式在助手里选择活动及关卡。
-4. 核对关卡、难度、体力和次数，首次只跑一局并观察全过程。客户端后台运行时保持游戏最小化，打开查看时助手会暂停点击。
+## 使用
 
-自动化可能违反游戏规则，存在账号受限、误点和消耗资源的风险。活动名单由资源包维护，实际开放时间以游戏内为准。高分辨率和多屏环境尚未充分验证。请勿同时运行多个版本。
+双击 `交付/忘却前夜maa小助手/忘却前夜maa小助手.exe`，保留同目录的 `activities/` 和 `models/`。常规模式先手动选关到编队页，自定义模式选择活动和关卡。开始前核对次数。客户端全屏时会弹窗提醒，手动切换为窗口模式后自动继续。客户端使用 1280×720 或 1920×1080 窗口（保留你已有的尺寸，其他尺寸会调到 720P），最小化后运行，打开查看时暂停点击。首次启动需确认一次管理员权限，之后双击直接以管理员身份运行。具体操作见[使用说明](使用说明.txt)。
 
 ## 程序更新
 
@@ -21,36 +18,25 @@ Windows 桌面工具，支持 Steam 版、台服独立客户端和 MuMu 模拟�
 
 顶部「资源」仍用于更新游戏识别资源，使用独立的版本号与更新设置。新用户完整解压程序包即可使用，独立资源包可用于之后的资源更新。
 
-## 游戏更新与资源回退
+## 离线验收
 
-Steam 游戏弹出已适配的更新提示时，小助手会复核后点击「确定」，等待游戏退出、启动并进入大学，合计最多 10 分钟。请保持 Steam 登录。自定义模式会重新核对目标，常规模式需手动选好编队再开始。重复提示或无法确认上一局结果时会停止并留图。
+从项目根目录运行 `& .\tools\check_offline.ps1`，日常快速检查可附加 `-Quick`。最新结果在 `debug/test_reports/latest.md`。换机需另行恢复[固定样本](tests/fixtures/README.md)，详见[验收说明](docs/TESTING.md)。
 
-小助手的识别资源与游戏更新相互独立。资源窗口显示内置或已安装版本，线上版本相同时无需再装。
+## 维护入口
 
-在「资源」中检查并安装更新，随后重启助手。也可以直接导入发布页的 stable- 开头的资源 ZIP，无需解压。结束任务后才能切换或回退资源。升级程序请下载完整程序包，保留自己的配置和日志。反馈问题前请遮挡账号、昵称和本机路径。
+先读[协作约定](AGENTS.md)，再读[当前状态](docs/CURRENT.md)和[技术决策](docs/DECISIONS.md)。核对现场后再给方案。用户可能正在挂机，不要启动第二个控制台、连接客户端或运行现场脚本。
 
-## 从源码运行
+| 要做的事 | 查阅 |
+|---|---|
+| 查找负责某项功能的代码 | [架构和调用关系](docs/ARCHITECTURE.md) |
+| 新增活动、更新关卡或调整识别区 | [活动维护指南](docs/ACTIVITY_GUIDE.md) |
+| 验证改动、判断历史证据范围 | [测试与验收](docs/TESTING.md) |
+| 恢复开发环境、构建、发布或回退 | [构建与交付](docs/BUILD.md) |
+| 只做发布前检查、核对构建记录 | [发布流程](docs/RELEASE.md) |
+| 核对已发布版本 | [更新记录](CHANGELOG.md) |
+| 查找旧脚本、截图或核对打包残留 | [历史资料](docs/ARCHIVE.md) · [清理预览](docs/CLEANUP.md) |
 
-使用 Windows x64、Python 3.14（含 Tk）及简体中文 OCR。下载同版本程序包和签名资源包，按发布页 SHA-256 校验。将程序包内的 models 复制到项目根目录，从资源包取出 templates_mumu 和 templates_steam 两个目录放到根目录。不要覆盖源码中的活动配置。打开 PowerShell 执行下列命令。
+开发环境用 `.venv/`，SDK 在 `vendor/maa510/`，模型在 `models/ocr/`。首次准备见[构建与交付](docs/BUILD.md)，日常检查用 `& .\.venv\Scripts\python.exe -I -B -X utf8 tools/check_env.py`。正式版的目录和双击方式不变。
 
-~~~powershell
-.\tools\setup_env.ps1
-.\.venv\Scripts\python.exe -X utf8 autofarm_gui.pyw --selftest
-.\.venv\Scripts\python.exe -X utf8 autofarm_gui.pyw
-~~~
+正式代码和打包配置在根目录，活动源文件在 `activities/`，正式模板在 `templates_mumu/` 和 `templates_steam/`。Git 不含完整运行环境。**不要清空 debug、build、snaps 或备份目录**，其中有旧环境副本、研究代码和真实验收资料。具体位置见当前状态。
 
-构建使用 .venv 中的 PyInstaller 和 MorimensFarm.spec。将生成的 EXE 与 activities、models 放在一起。自有源码采用 [MIT](LICENSE)。游戏素材、Tk 图标、OCR 模型和依赖各自保留原有权利。资源签名私钥和实机回放样本不随源码分发。
-
-## 问题反馈与功能建议
-
-在小助手左侧「任务设置」下方，点击 GitHub 图标可打开本页，点击「问题反馈」可提交问题或建议。点击邮箱即可复制地址。
-
-遇到问题时，可以先[查看已有反馈](https://github.com/aoerla7/Morimens-MAA-Desktop/issues)，也可以[报告问题或提出建议](https://github.com/aoerla7/Morimens-MAA-Desktop/issues/new/choose)。请写明使用的平台、分辨率和出错前的操作，方便复现。
-
-反馈区对所有人可见。请遮挡截图和日志中的账号、昵称及本机路径。涉及隐私或素材授权的事项，请通过下方邮箱联系。
-
-## 项目声明
-
-本项目由玩家独立开发和维护，免费提供，与《忘却前夜》官方无隶属或合作关系。自动化操作可能违反游戏规则，也可能导致账号受限或意外消耗游戏资源。请在使用前阅读[完整项目声明与使用须知](DISCLAIMER.md)，自行评估风险。
-
-联系邮箱　[2913375920@qq.com](mailto:2913375920@qq.com)

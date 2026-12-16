@@ -19,11 +19,9 @@ class FrameView:
     ref_height: int
 
     @classmethod
-    def from_image(cls, frame, ref_size, *, allow_portrait=False, allow_bars=False):
+    def from_image(cls, frame, ref_size, *, allow_bars=False):
         height, width = frame.shape[:2]
         ref_width, ref_height = ref_size
-        if allow_portrait and height > width:
-            ref_width, ref_height = ref_height, ref_width
         ratio = ref_width / ref_height
         if min(width, height) >= 720 and abs(width / height - ratio) <= .02 * ratio:
             return cls(0, 0, width, height, ref_width, ref_height)

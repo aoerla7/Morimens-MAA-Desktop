@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 import time
-from core.errors import ActionInterrupted, DeviceOffline, DeviceRecoveryTimeout, FarmStop, InputWaitTimeout, UpdateNeeded
+from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, UpdateNeeded
 from core.catalog import verify_selection
 from core.progress import RoundProgress
 from core.watch import BattleWatch
@@ -54,8 +54,8 @@ FARM_STEPS = (
 
 
 class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
-    """两个后台共用状态机。平台负责连接、启动、恢复及取原始画面。"""
-    def __init__(self, total_runs, log_cb, status_cb, *, mode, custom, source, device=None,
+    """两种客户端共用刷本流程，窗口控制和启动由客户端代码负责。"""
+    def __init__(self, total_runs, log_cb, status_cb, *, mode, custom,
                  activity=None, stage=2):
         if total_runs < 1:
             raise FarmStop("次数必须为正整数。")
@@ -63,11 +63,10 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
         self.custom = custom
         super().__init__(total_runs, log_cb, status_cb, steps=FARM_STEPS, template_dir=MODE_TEMPLATES)
         self.mode = mode
-        self.capture_source = source
         for guard in GUARDS.values():
             self._base[guard] = self._imread(MODE_TEMPLATES / f"{guard}.png")
         self.refresh_template = self._base["s2_list_refresh"]
-        self.device = device
+        self.device = None
 
         self.update_prompt = UpdatePrompt()
         self.last_frame = None
@@ -86,7 +85,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
         self.round_restarts = 0
         self.round_failed = False
         self.round_started = False
-        self.resume_path = DBG / f"{source}_resume_state.json"
+        self.resume_path = DBG / "steam_resume_state.json"
         self.startup = None
         self.activity = activity
         self.stage = stage
@@ -311,7 +310,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
 
         def recover_current(reason, initial=False):
             if not self.custom:
-                if reason == "更新提示" and self.capture_source == "steam":
+                if reason == "更新提示":
                     self.handle_game_update()
                     raise FarmStop("游戏已更新并点击进入大学。常规模式请手动选到目标编队后重新开始。")
                 raise FarmStop(reason)
@@ -331,7 +330,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
             except UpdateNeeded:
                 recover_current("更新提示")
                 return
-            except (DeviceOffline, InputWaitTimeout):
+            except InputWaitTimeout:
                 raise
             except FarmStop as error:
                 if self.hard_stop:
@@ -369,7 +368,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                 except UpdateNeeded:
                     recover_current("更新提示")
                     continue
-                except (DeviceOffline, InputWaitTimeout):
+                except InputWaitTimeout:
                     raise
                 except FarmStop as error:
                     if self.hard_stop:
@@ -541,7 +540,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                     except ActionInterrupted:
                         previous, stable = None, 0
                         continue
-                    except (DeviceOffline, InputWaitTimeout):
+                    except InputWaitTimeout:
                         raise
                     except FarmStop as error:
                         if self.hard_stop:
@@ -620,8 +619,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
             return
         if not self.current_frame:
             tag += "_historical"
-        source = self.capture_source
-        filename = DBG / f"{source}_{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.png"
+        filename = DBG / f"steam_{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.png"
         try:
             cv2.imencode(".png", self.last_frame)[1].tofile(str(filename))
         except (OSError, cv2.error) as error:
@@ -634,7 +632,6 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
         self.notice = str(error) if isinstance(error, FarmStop) else "刷本异常，请查看日志。"
         self.log(f"状态={self.step_label}，判定依据={self.notice}，动作=停止点击")
         self.current_frame = False
-        self.save_screen("update" if isinstance(error, UpdateNeeded) else "stopped",
-                         try_capture=not isinstance(error, (DeviceOffline, DeviceRecoveryTimeout)))
+        self.save_screen("update" if isinstance(error, UpdateNeeded) else "stopped")
         if not isinstance(error, FarmStop):
             super().handle_error(error)

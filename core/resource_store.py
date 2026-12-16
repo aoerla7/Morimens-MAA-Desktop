@@ -9,7 +9,7 @@ from uuid import uuid4
 from core.resource_pack import check, digest, verify, unpack
 
 
-BUILTIN_VERSION = "2026.12.15.01"
+BUILTIN_VERSION = "2026.12.16.02"
 
 
 @dataclass(frozen=True)
@@ -53,6 +53,11 @@ class Store:
         try:
             state = json.loads(self.pointer.read_text("utf-8"))
             check(isinstance(state, dict), "资源记录格式错误")
+            current = state.get("current", "")
+            # 程序自带资源较新时，旧安装包不能遮住新活动；保留旧包和指针。
+            if (isinstance(current, str) and re.fullmatch(r"[0-9.]{13}_[a-f0-9]{32}", current)
+                    and current[:13] < BUILTIN_VERSION):
+                return Selection()
             previous = state.get("previous", "")
             if previous == state.get("current"):
                 previous = ""

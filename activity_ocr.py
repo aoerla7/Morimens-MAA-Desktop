@@ -1,4 +1,4 @@
-"""只读截图控制器和本地 MaaFw OCR。无游戏、ADB 或键鼠输入接口。"""
+"""只读截图控制器和本地 MaaFw OCR。仅作画面识别。"""
 import hashlib
 import re
 import time
