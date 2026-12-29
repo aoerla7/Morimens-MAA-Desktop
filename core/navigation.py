@@ -277,7 +277,8 @@ class Navigation:
                 point = self.wait_for(f"{self.activity.name}的关卡入口", activity_entry, 25)
                 action = "entry"
             if action == "entry":
-                self.click(point, game=True)
+                known_layout = self.activity == TULU or self.activity.template_prefix in ("jiemo_", "xinghai_")
+                self.click(point, game=True, button="activity_entry" if known_layout else None)
                 return
             coordinates = next(scrolls, None)
             if action == "unavailable" or coordinates is None:
@@ -367,7 +368,10 @@ class Navigation:
             start = self.wait_for("活动页或关卡列表", self.activity_page, 25)
         if start == "活动页":
             self.open_activity()
-        self.click(self.find_stage_card(), game=True)
+        card = self.find_stage_card()
+        # 劫末战线和旧日战线的四张卡片同屏，范围来自各自回放图。
+        button = "fixed_stage_card" if self.activity.template_prefix in ("jiemo_", "xinghai_") else None
+        self.click(card, game=True, button=button)
         if self.activity.difficulty:
             self.select_madness()
         else:

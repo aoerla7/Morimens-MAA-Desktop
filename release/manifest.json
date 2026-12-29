@@ -21,6 +21,7 @@
     "core.battle",
     "core.catalog",
     "core.errors",
+    "core.humanize",
     "core.navigation",
     "core.progress",
     "core.timing",

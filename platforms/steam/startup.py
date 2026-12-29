@@ -1,7 +1,9 @@
 import cv2
 import time
+from core.humanize import action_delay, click_point, interruptible_wait
 from core.errors import ActionInterrupted, FarmStop
-from core.navigation import MATCH_THRESHOLD, Navigation, TULU
+from core.catalog import TULU
+from core.navigation import MATCH_THRESHOLD, Navigation
 from farm_core import FarmWorker
 from paths import STEAM_TEMPLATES as TEMPLATES
 from platforms.steam.device import CLIENT_STEAM, CLIENT_TW
@@ -25,6 +27,15 @@ LOGIN_COLUMN_HEIGHT = {CLIENT_STEAM: 360, CLIENT_TW: 480}
 
 
 class SteamStartup(Navigation):
+    paced_navigation = False
+
+    def open_stage(self, *, paced=False):
+        self.paced_navigation = paced
+        try:
+            super().open_stage()
+        finally:
+            self.paced_navigation = False
+
     def prepare_entry(self, start):
         if start == "游戏登录页":
             raise FarmStop("客户端尚未进入游戏主界面。")
@@ -107,7 +118,7 @@ class SteamStartup(Navigation):
         self.guard = lambda frame: identify(frame) == expected
         return expected
 
-    def send_checked(self, guard, point=None, swipe=None):
+    def send_checked(self, guard, point=None, swipe=None, *, button=None):
         deadline = self.active_time() + 30
         while not self.worker.update_expired() and self.ready() and self.active_time() < deadline:
             try:
@@ -119,13 +130,22 @@ class SteamStartup(Navigation):
                     self.device.swipe(self.frame_view.point(*swipe[:2]),
                                       self.frame_view.point(*swipe[2:]), self.stopped)
                     return True
-                return self.device.tap(*self.frame_view.point(*point), self.stopped)
+                target = click_point(button, point) if button is not None else point
+                return self.device.tap(*self.frame_view.point(*target), self.stopped)
             except ActionInterrupted:
                 continue
         raise FarmStop("客户端导航已停止或鼠标持续忙碌，未执行操作。")
 
-    def click(self, point, game=True):
-        if not game or not self.guard or not self.send_checked(self.guard, point):
+    def click(self, point, game=True, *, button=None):
+        if self.paced_navigation:
+            started = self.active_time()
+            if not interruptible_wait(action_delay(), self.worker.pacing_ready):
+                raise FarmStop("客户端导航已停止。")
+            if self.recovery_deadline is not None:
+                self.recovery_deadline += self.active_time() - started
+        if not self.paced_navigation:
+            button = None
+        if not game or not self.guard or not self.send_checked(self.guard, point, button=button):
             raise FarmStop("客户端导航画面已变化或已停止。")
         if self.state not in ("游戏登录页", "继续上一场战斗提示"):
             self.retry_navigation = self.guard, point

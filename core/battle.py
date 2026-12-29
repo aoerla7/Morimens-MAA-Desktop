@@ -3,6 +3,7 @@ import numpy as np
 import time
 from core.errors import ActionInterrupted, FarmStop, InputWaitTimeout, UpdateNeeded
 from core.catalog import verify_selection
+from core.humanize import action_delay, click_point, interruptible_wait, victory_delay
 from core.progress import RoundProgress
 from core.watch import BattleWatch
 from datetime import datetime
@@ -27,6 +28,8 @@ from recognition.screen import MODE_TEMPLATES, REF_H, REF_W
 MAX_FAILED_RETRIES = 3
 MAX_ASSIST_REFRESHES = 5
 ASSIST_SETTLE_SECONDS = 2.0
+PACED_ACTIONS = {"s1_zhuzhan", "s2_xuanze_header", "s3_shangchang", "s4_diaocha",
+                 "s4b_choice", "s6_wancheng", "s7_tiaozhan"}
 EXTRA_ACTIONS = {"assist_refresh": "刷新助战", "assist_close": "关闭助战页",
                  "covenant_confirm": "确认战前提示"}
 
@@ -56,11 +59,12 @@ FARM_STEPS = (
 class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
     """两种客户端共用刷本流程，窗口控制和启动由客户端代码负责。"""
     def __init__(self, total_runs, log_cb, status_cb, *, mode, custom,
-                 activity=None, stage=2):
+                 activity=None, stage=2, humanize=False):
         if total_runs < 1:
             raise FarmStop("次数必须为正整数。")
 
         self.custom = custom
+        self.humanize = humanize
         super().__init__(total_runs, log_cb, status_cb, steps=FARM_STEPS, template_dir=MODE_TEMPLATES)
         self.mode = mode
         for guard in GUARDS.values():
@@ -218,6 +222,8 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
         w, h = self.frame_size
         if not (0 <= x < w and 0 <= y < h):
             raise FarmStop(f"「{label}」的坐标超出画面。")
+        if self.humanize and not self.round_failed:
+            x, y = click_point(state, (x, y))
         if not self._tap(x, y, label):
             return False
         if state == "s7_tiaozhan" and verify_challenge and self.startup.activity.difficulty == "癫狂":
@@ -238,6 +244,9 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
     confirming_update = False
     adopt_regular_battle = False
     retryable_steps = frozenset()
+
+    def pacing_ready(self):
+        return not self.hard_stop and self.wait_if_paused()
 
     def loop(self):
         removed, freed = prune_screenshots(DBG)
@@ -320,13 +329,16 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                 if self.startup is not None:
                     self.startup.recovery_deadline = None
 
-        def open_entry():
+        def open_entry(*, paced=False):
             """导航到已核对的关卡入口；失败时先尝试衔接，能衔接上就交给主循环。"""
             self.retry_target = None
             if not self.custom:
                 raise FarmStop("无法核对并返回所选关卡，请在游戏中进入目标关卡的编队界面。")
             try:
-                self.startup.open_stage()
+                if paced:
+                    self.startup.open_stage(paced=True)
+                else:
+                    self.startup.open_stage()
             except UpdateNeeded:
                 recover_current("更新提示")
                 return
@@ -338,6 +350,18 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                 recover_current(str(error))
                 return
             self.stage_verified = True
+
+        def pace(seconds):
+            nonlocal deadline, retry_at
+            started = clock()
+            try:
+                return interruptible_wait(seconds, self.pacing_ready)
+            finally:
+                elapsed = clock() - started
+                deadline += elapsed
+                retry_at += elapsed
+                if self.auto_deadline is not None:
+                    self.auto_deadline += elapsed
 
         self.log(f"{self.mode} 从当前画面开始，目标 {self.total_runs} 次")
         try:
@@ -352,6 +376,8 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                 interacted = owned_battle
                 if self.done < self.total_runs:
                     recover_current("启动并核对关卡", initial=True)
+            # 启动时接手的旧结算沿用原计数逻辑，跳过拟人等待。
+            handled_settlement = self.done
             while not self.hard_stop and self.done < self.total_runs:
                 if self.pause:
                     paused_at = clock()
@@ -437,6 +463,22 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                         self.count_round("成功结算", owned_battle)
                         if self.done >= self.total_runs:
                             break
+                if self.humanize and state == "s6_wancheng" and self.done > handled_settlement:
+                    handled_settlement = self.done
+                    seconds = victory_delay()
+                    self.log(f"战斗胜利，拟人等待 {seconds:.1f} 秒")
+                    try:
+                        if not pace(seconds):
+                            break
+                    except UpdateNeeded:
+                        recover_current("更新提示")
+                    except InputWaitTimeout:
+                        raise
+                    except FarmStop as error:
+                        if self.hard_stop:
+                            raise
+                        recover_current(str(error))
+                    continue
                 auto_retry = pending == state == "battle_off"
                 retry_limit = AUTO_MAX_RETRIES if auto_retry else 2
                 retry = (pending == state and (auto_retry or state in self.retryable_steps)
@@ -485,7 +527,7 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                         pending = None
                         last_known = None
                     if reselect:
-                        open_entry()
+                        open_entry(paced=self.humanize and not self.round_failed)
                         previous, stable = None, 0
                         deadline = clock() + STEP_TIMEOUT
                         continue
@@ -533,6 +575,12 @@ class BattleWorker(BattleRecognition, RoundProgress, FarmWorker):
                     continue
                 if state in transitions and (not battle or owned_battle):
                     try:
+                        if (self.humanize and not retry and state in PACED_ACTIONS
+                                and (not self.round_failed or state == "s6_wancheng")):
+                            if state not in ("s4b_choice", "s6_wancheng"):
+                                self.timer.start()
+                            if not pace(action_delay(state == "s6_wancheng")):
+                                break
                         advanced = self._advance(state, rect)
                     except UpdateNeeded:
                         recover_current("更新提示")

@@ -69,12 +69,12 @@ class SteamWorker(BattleWorker):
         super().handle_error(error)
 
     def __init__(self, total_runs, log_cb, status_cb, *, mode, activity=None, stage=1,
-                 client=None, client_mode="auto"):
+                 client=None, client_mode="auto", humanize=False):
         if mode not in (STEAM_REGULAR, STEAM_CUSTOM) or (mode == STEAM_CUSTOM and activity is None):
             raise FarmStop("请先选择客户端后台模式和对应活动。")
         super().__init__(total_runs, log_cb, status_cb,
                          mode=mode, custom=mode == STEAM_CUSTOM,
-                         activity=activity, stage=stage)
+                         activity=activity, stage=stage, humanize=humanize)
         self.viewing_seconds = self.mouse_seconds = 0.0
         self.mouse_since = None
         self.client_mode = client_mode if client_mode in CLIENT_NAMES else "auto"
@@ -85,6 +85,11 @@ class SteamWorker(BattleWorker):
     def active_time(self):
         now = self.mouse_since if self.mouse_since is not None else time.monotonic()
         return now - self.viewing_seconds - self.mouse_seconds
+
+    def pacing_ready(self):
+        if not self.hard_stop and not self.device.background_hidden():
+            self._shot()
+        return super().pacing_ready()
 
     def _shot(self):
         # 可见、被其他窗口挡住、失去焦点都不等于用户已最小化。
@@ -456,7 +461,10 @@ class SteamWorker(BattleWorker):
                         self.save_screen("unconfirmed_round", try_capture=False)
                         self.save_round(False)
                         self.round_started = False
-                    self.startup.open_stage()
+                    if initial and not owned_battle and self.humanize:
+                        self.startup.open_stage(paced=True)
+                    else:
+                        self.startup.open_stage()
                     self.save_round(False)
                     return "entry"
                 raise FarmStop(f"当前为{phase}，无法核对目标，请返回活动或关卡详情页再启动。")

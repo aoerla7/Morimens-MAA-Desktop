@@ -273,7 +273,8 @@ def load_config():
         return DEFAULT_RUNS, DEFAULT_MODE, dict(DEFAULT_HOTKEYS)
 
 
-def save_config(runs, mode, hotkeys=None, *, client=None, client_mode=None, client_confirmed=False):
+def save_config(runs, mode, hotkeys=None, *, client=None, client_mode=None,
+                client_confirmed=False, humanize=None):
     """写配置。hotkeys 为 None 时保留文件里已有的（避免只改次数时把快捷键抹掉）"""
     data = read_config()
     if not client_confirmed and needs_client_confirmation(data):
@@ -289,6 +290,8 @@ def save_config(runs, mode, hotkeys=None, *, client=None, client_mode=None, clie
         data["client"] = str(client)
     if client_mode is not None:
         data["client_mode"] = client_mode if client_mode in CLIENT_MODE_LABELS else "auto"
+    if humanize is not None:
+        data["humanize"] = bool(humanize)
     try:
         with open(CONFIG, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
@@ -404,6 +407,12 @@ class App:
         self.runs_var = tk.StringVar(value=str(runs0))
         self.runs_entry = ttk.Entry(self.runs_frame, width=1, textvariable=self.runs_var)
         self.runs_entry.pack(fill="x", pady=(4, 0))
+        self.humanize_var = tk.BooleanVar(value=read_config().get("humanize") is True)
+        self.humanize_box = ttk.Checkbutton(left, text="拟人化操作", variable=self.humanize_var,
+                                          style="Panel.TCheckbutton", command=self.save_humanize)
+        self.humanize_box.pack(anchor="w", pady=(10, 2))
+        ttk.Label(left, text="结算随机停留，操作间隔和部分点击位置略有变化。",
+                  style="PanelMuted.TLabel", wraplength=panel_width // 2 - 25).pack(anchor="w")
         self.choose_activity()
 
         # 把联系入口放在设置区下缘，避免挤占任务操作和日志空间。
@@ -544,6 +553,9 @@ class App:
         s.configure("Muted.TLabel", foreground=c["muted"])
         s.configure("PanelTitle.TLabel", background=c["panel"], foreground=c["fg"], font=(self.font_family, 11, "bold"))
         s.configure("PanelMuted.TLabel", background=c["panel"], foreground=c["muted"])
+        s.configure("Panel.TCheckbutton", background=c["panel"], foreground=c["fg"])
+        s.map("Panel.TCheckbutton", foreground=[("disabled", c["muted"])],
+              background=[("active", c["panel"])])
         s.configure("TButton", padding=(8, 5), background=c["button"], foreground=c["fg"], bordercolor=c["line"])
         s.map("TButton", background=[("active", c["line"])], foreground=[("disabled", c["muted"])])
         s.layout("Link.TButton", [("Button.focus", {"children": [
@@ -832,7 +844,8 @@ class App:
             custom = mode == STEAM_CUSTOM
             self.worker = SteamWorker(total, self._log, self._status, mode=mode,
                                       activity=activity if custom else None, stage=stage if custom else 1,
-                                      client=read_config().get("client"), client_mode=client_mode)
+                                      client=read_config().get("client"), client_mode=client_mode,
+                                      humanize=self.humanize_var.get())
             instruction = (f"客户端 · {activity.name} · {activity.target_name(stage)}，目标 {total} 次"
                            if custom else "从已选关卡编队或战斗中接手")
         except (RuntimeError, OSError) as error:
@@ -1048,6 +1061,12 @@ class App:
                 return value
         return "auto"
 
+    def save_humanize(self):
+        if not self.selftesting:
+            if not save_config(self._runs_now(), self.mode_var.get(), self.hotkeys,
+                               humanize=self.humanize_var.get()):
+                self._log("无法保存拟人化操作设置。")
+
     def on_client_change(self, _event=None):
         self._refresh_hotkey_ui()
         if self.selftesting:
@@ -1127,6 +1146,7 @@ class App:
         # 运行中不允许改模式（流程已按当前模式跑）
         self.mode_box.config(state="disabled" if running else "readonly")
         self.client_box.config(state="disabled" if running else "readonly")
+        self.humanize_box.config(state="disabled" if running else "normal")
         self.runs_entry.config(state="disabled" if running else "normal")
         for field in (self.activity_box, self.stage_box):
             field.config(state="disabled" if running or empty else "readonly")
